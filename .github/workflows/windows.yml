@@ -1,23 +1,47 @@
-name: Windows build
+name: Build CHALLENGER Windows
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Build CHALLENGER Windows installer
     runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - name: Copy index.html into Windows app
+      - name: Copy web files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path windows/app -Force
           Copy-Item index.html windows/app/index.html
+          if (Test-Path native-plugins.js) {
+            Copy-Item native-plugins.js windows/app/native-plugins.js
+          }
+
+      - name: Copy logo as icon
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path windows/build -Force
+          if (Test-Path assets/icon.png) {
+            Copy-Item assets/icon.png windows/build/icon.png
+            Write-Host "Logo copied from assets/icon.png"
+          } elseif (Test-Path icon.png) {
+            Copy-Item icon.png windows/build/icon.png
+            Write-Host "Logo copied from icon.png"
+          } else {
+            Write-Host "No logo found, using default icon"
+          }
 
       - name: Install and build
         shell: pwsh
@@ -26,8 +50,10 @@ jobs:
           npm install
           npm run build
 
-      - name: Upload installer
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: CHALLENGER-Windows
           path: windows/dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
