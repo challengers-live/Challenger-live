@@ -1,0 +1,33 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Copy index.html into Windows app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path windows/app -Force
+          Copy-Item index.html windows/app/index.html
+
+      - name: Install and build
+        shell: pwsh
+        working-directory: windows
+        run: |
+          npm install
+          npm run build
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: CHALLENGER-Windows
+          path: windows/dist/*.exe
