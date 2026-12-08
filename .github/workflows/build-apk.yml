@@ -1,6 +1,9 @@
-name: Build CHALLENGER Windows
+name: Build CHALLENGER Android APK
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -8,8 +11,8 @@ permissions:
 
 jobs:
   build:
-    name: Build CHALLENGER Windows installer
-    runs-on: windows-latest
+    name: Build CHALLENGER APK
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -20,41 +23,119 @@ jobs:
         with:
           node-version: 20
 
-      - name: Copy web files
-        shell: pwsh
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install Capacitor Assets
+        run: npm install --no-save @capacitor/assets
+
+      - name: Bundle native plugins
+        run: npm run build:native
+
+      - name: Prepare web files
         run: |
-          New-Item -ItemType Directory -Path windows/app -Force
-          Copy-Item index.html windows/app/index.html
-          if (Test-Path native-plugins.js) {
-            Copy-Item native-plugins.js windows/app/native-plugins.js
-          }
+          mkdir -p www
+          cp index.html www/index.html
+          cp native-plugins.js www/native-plugins.js
 
-      - name: Make icon from logo
-        shell: pwsh
+          if [ -f assets/icon.png ]; then
+            echo "Custom icon found"
+          elif [ -f icon.png ]; then
+            mkdir -p assets
+            cp icon.png assets/icon.png
+            echo "Icon copied"
+          else
+            echo "No custom icon found"
+          fi
+
+      - name: Add Android platform
         run: |
-          $logo = ""
-          if (Test-Path assets/icon.png) { $logo = "assets/icon.png" }
-          elseif (Test-Path icon.png) { $logo = "icon.png" }
+          if [ ! -d android ]; then
+            npx cap add android
+          else
+            echo "Android platform already exists"
+          fi
 
-          if ($logo -ne "") {
-            New-Item -ItemType Directory -Path windows/build -Force
-            npx --yes png-to-ico@2.1.8 $logo > windows/build/icon.ico
-            Write-Host "Icon made from $logo"
-          } else {
-            Write-Host "No logo found, using default icon"
-          }
-
-      - name: Install and build
-        shell: pwsh
-        working-directory: windows
+      - name: Generate Android icon
         run: |
-          npm install
-          npm run build
+          if [ -f assets/icon.png ]; then
+            npx capacitor-assets generate --android
+          else
+            echo "Using default Android icon"
+          fi
 
-      - name: Upload Windows installer
+      - name: Configure Android Deep Link
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          ANDROID = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ANDROID)
+
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+          application = root.find("application")
+          if application is None:
+              raise Exception("Application tag not found")
+
+          activity = None
+          for item in application.findall("activity"):
+              name = item.get(f"{{{ANDROID}}}name", "")
+              if name.endswith("MainActivity"):
+                  activity = item
+                  break
+          if activity is None:
+              raise Exception("MainActivity not found")
+
+          activity.set(f"{{{ANDROID}}}launchMode", "singleTask")
+
+          exists = False
+          for intent in activity.findall("intent-filter"):
+              for data in intent.findall("data"):
+                  if (
+                      data.get(f"{{{ANDROID}}}scheme") == "challengerapp"
+                      and data.get(f"{{{ANDROID}}}host") == "login-callback"
+                  ):
+                      exists = True
+
+          if not exists:
+              intent = ET.SubElement(activity, "intent-filter")
+              ET.SubElement(intent, "action", {
+                  f"{{{ANDROID}}}name": "android.intent.action.VIEW"})
+              ET.SubElement(intent, "category", {
+                  f"{{{ANDROID}}}name": "android.intent.category.DEFAULT"})
+              ET.SubElement(intent, "category", {
+                  f"{{{ANDROID}}}name": "android.intent.category.BROWSABLE"})
+              ET.SubElement(intent, "data", {
+                  f"{{{ANDROID}}}scheme": "challengerapp",
+                  f"{{{ANDROID}}}host": "login-callback"})
+
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+          ET.parse(manifest)
+          print("Deep Link configured successfully")
+          PY
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload CHALLENGER APK
         uses: actions/upload-artifact@v4
         with:
-          name: CHALLENGER-Windows
-          path: windows/dist/*.exe
+          name: CHALLENGER-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
