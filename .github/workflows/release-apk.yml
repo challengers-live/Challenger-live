@@ -6,11 +6,11 @@ on:
       version_name:
         description: "App version"
         required: true
-        default: "2.1.1"
+        default: "2.1.2"
       version_code:
         description: "Android version code"
         required: true
-        default: "21001"
+        default: "21002"
 
 permissions:
   contents: write
@@ -58,10 +58,7 @@ jobs:
           if [ -d dist ]; then
             cp -r dist/. www/
           fi
-          cp index.html www/
-          if [ -f native-plugins.js ]; then
-            cp native-plugins.js www/
-          fi
+          cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
 
       - name: Add Android platform if missing
         run: |
@@ -71,7 +68,11 @@ jobs:
 
       - name: Generate app icons
         run: |
-          test -f assets/logo.png || { echo "assets/logo.png is missing"; exit 1; }
+          mkdir -p assets
+          rm -f assets/logo.png
+          for name in icon-only icon-foreground icon-background; do
+            cp icon.png "assets/$name.png"
+          done
           npx capacitor-assets generate --android
 
       - name: Configure login deep link
@@ -138,6 +139,7 @@ jobs:
 
       - name: Prepare APK
         run: |
+          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -q "assets/public/app-update.js"
           mkdir -p release
           cp android/app/build/outputs/apk/release/app-release.apk release/CHALLENGER.apk
 
