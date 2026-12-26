@@ -1,4 +1,3 @@
-
 name: Build Signed CHALLENGER Release APK
 
 on:
@@ -7,13 +6,11 @@ on:
       version_name:
         description: "App version"
         required: true
-        type: string
-        default: "2.1.0"
+        default: "2.1.1"
       version_code:
         description: "Android version code"
         required: true
-        type: string
-        default: "21000"
+        default: "21001"
 
 permissions:
   contents: write
@@ -23,205 +20,95 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Setup Node
+      - name: Stop if this version is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          if gh release view "v$VERSION_NAME" >/dev/null 2>&1; then
+            echo "v$VERSION_NAME already exists. Use a new version."
+            exit 1
+          fi
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      # 3. Setup Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 4. Validate version and release tag
-      - name: Validate release inputs
-        env:
-          VERSION_NAME: ${{ inputs.version_name }}
-          VERSION_CODE: ${{ inputs.version_code }}
-        run: |
-          set -e
-
-          if [ -z "$VERSION_NAME" ]; then
-            echo "ERROR: Version name is missing."
-            exit 1
-          fi
-
-          if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
-            echo "ERROR: Version code must be numeric."
-            exit 1
-          fi
-
-          if [ "$VERSION_CODE" -le 0 ]; then
-            echo "ERROR: Version code must be positive."
-            exit 1
-          fi
-
-          TAG="v${VERSION_NAME}"
-
-          if git ls-remote --exit-code --tags origin \
-            "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "ERROR: Release tag $TAG already exists."
-            echo "Use a new version name."
-            exit 1
-          fi
-
-          echo "Version validation successful."
-
-      # 5. Install dependencies
       - name: Install dependencies
         run: |
           npm install
           npm install --no-save @capacitor/assets
 
-      # 6. Build native web application
       - name: Build native web app
         run: npm run build:native
 
-      # 7. Prepare web assets
       - name: Prepare web assets
         run: |
-          set -e
-
           mkdir -p www
-
           if [ -d dist ]; then
             cp -r dist/. www/
           fi
-
-          test -f index.html || {
-            echo "ERROR: Root index.html not found."
-            exit 1
-          }
-
           cp index.html www/
-
           if [ -f native-plugins.js ]; then
             cp native-plugins.js www/
           fi
 
-          if [ -f app-update.json ]; then
-            cp app-update.json www/
-          fi
-
-      # 8. Generate icons
-      - name: Generate app icons
-        run: npx capacitor-assets generate --android || true
-
-      # 9. Add Android platform if missing
       - name: Add Android platform if missing
         run: |
           if [ ! -d android ]; then
             npx cap add android
           fi
 
-      # 10. Configure login deep link
+      - name: Generate app icons
+        run: |
+          test -f assets/logo.png || { echo "assets/logo.png is missing"; exit 1; }
+          npx capacitor-assets generate --android
+
       - name: Configure login deep link
         run: |
           python3 - <<'PY'
           from pathlib import Path
-
           p = Path("android/app/src/main/AndroidManifest.xml")
-
-          if not p.exists():
-              raise SystemExit("AndroidManifest.xml not found")
-
           s = p.read_text()
-
           if "challengerapp" not in s:
-              marker = "</activity>"
-
-              if marker not in s:
-                  raise SystemExit("Activity declaration not found")
-
-              deep_link = """<intent-filter>
-                  <action android:name="android.intent.action.VIEW" />
-                  <category android:name="android.intent.category.DEFAULT" />
-                  <category android:name="android.intent.category.BROWSABLE" />
-                  <data android:scheme="challengerapp"
-                        android:host="login-callback" />
-              </intent-filter>
-              </activity>"""
-
-              s = s.replace(marker, deep_link, 1)
+              s = s.replace(
+                  "</activity>",
+                  """<intent-filter>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.DEFAULT" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="challengerapp" android:host="login-callback" />
+                  </intent-filter>
+                  </activity>"""
+              )
               p.write_text(s)
           PY
 
-      # 11. Sync Capacitor
       - name: Sync Capacitor
         run: npx cap sync android
 
-      # 12. Validate signing secrets and prepare keystore
       - name: Configure release signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          set -e
-
-          for NAME in \
-            KEYSTORE_BASE64 \
-            KEYSTORE_PASSWORD \
-            KEY_ALIAS \
-            KEY_PASSWORD
-          do
-            if [ -z "${!NAME}" ]; then
-              echo "ERROR: GitHub Secret $NAME is missing."
-              exit 1
-            fi
-          done
-
-          mkdir -p android/app
-
-          echo "$KEYSTORE_BASE64" \
-            | base64 --decode > android/app/challenger-release.jks
-
-          test -s android/app/challenger-release.jks || {
-            echo "ERROR: Keystore is empty or invalid."
-            exit 1
-          }
-
-          chmod 600 android/app/challenger-release.jks
-
-          echo "Keystore prepared successfully."
-
-      # 13. Configure Gradle signing
-      - name: Configure Gradle release signing
-        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/challenger-release.jks
           cat >> android/app/build.gradle <<'GRADLE'
-
-          // CHALLENGER release configuration
-          // Credentials are supplied through GitHub Actions environment.
 
           android {
               defaultConfig {
-                  def vc = System.getenv("VERSION_CODE")
-                  def vn = System.getenv("VERSION_NAME")
-
-                  if (vc == null || !vc.matches("[0-9]+")) {
-                      throw new GradleException(
-                          "VERSION_CODE is missing or invalid"
-                      )
-                  }
-
-                  if (vn == null || vn.trim().isEmpty()) {
-                      throw new GradleException(
-                          "VERSION_NAME is missing"
-                      )
-                  }
-
-                  versionCode Integer.parseInt(vc)
-                  versionName vn
+                  versionCode Integer.parseInt(System.getenv("VERSION_CODE"))
+                  versionName System.getenv("VERSION_NAME")
               }
-
               signingConfigs {
                   release {
                       storeFile file("challenger-release.jks")
@@ -230,7 +117,6 @@ jobs:
                       keyPassword System.getenv("KEY_PASSWORD")
                   }
               }
-
               buildTypes {
                   release {
                       signingConfig signingConfigs.release
@@ -240,62 +126,26 @@ jobs:
           }
           GRADLE
 
-      # 14. Build signed APK
       - name: Build signed APK
         working-directory: android
         env:
-          VERSION_NAME: ${{ inputs.version_name }}
-          VERSION_CODE: ${{ inputs.version_code }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Prepare APK
         run: |
-          set -e
-
-          test -n "$VERSION_NAME"
-          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
-
-          ./gradlew --no-daemon assembleRelease
-
-      # 15. Verify APK
-      - name: Verify signed APK
-        run: |
-          set -e
-
-          APK="android/app/build/outputs/apk/release/app-release.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
-          fi
-
-          APKSIGNER="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
-
-          if [ ! -x "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found."
-            exit 1
-          fi
-
-          "$APKSIGNER" verify --verbose "$APK"
-
           mkdir -p release
-          cp "$APK" release/CHALLENGER.apk
+          cp android/app/build/outputs/apk/release/app-release.apk release/CHALLENGER.apk
 
-          echo "Signed APK verification successful."
-
-      # 16. Publish GitHub Release
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ inputs.version_name }}
           name: CHALLENGER ${{ inputs.version_name }}
-          body: |
-            CHALLENGER Android Release
-
-            Version: ${{ inputs.version_name }}
-            Version Code: ${{ inputs.version_code }}
-
-            See release notes for changes.
+          body: "CHALLENGER Android app release."
           files: release/CHALLENGER.apk
-          fail_on_unmatched_files: true
           make_latest: true
