@@ -49,9 +49,9 @@
     overlay.querySelector('#ch-update-now').addEventListener('click', openDownload);
     return overlay;
   }
-  function showUpdate(installed, required, notes) {
+  function showUpdate(installed, latest, notes) {
     var el = makeOverlay();
-    el.querySelector('#ch-update-version').textContent = 'Installed: ' + installed + '  •  Required: ' + required + (notes ? '  •  ' + notes : '');
+    el.querySelector('#ch-update-version').textContent = 'Installed: ' + installed + '  •  Latest: ' + latest + (notes ? '  •  ' + notes : '');
     el.classList.add('on');
     document.documentElement.style.overflow = 'hidden';
   }
@@ -91,7 +91,7 @@
       }
       var mustUpdate = compareVersions(installed, policy.minSupportedVersion) < 0 ||
         (policy.forceUpdate === true && compareVersions(installed, policy.latestVersion) < 0);
-      if (mustUpdate) showUpdate(installed, policy.minSupportedVersion, policy.releaseNotes || '');
+      if (mustUpdate) showUpdate(installed, policy.latestVersion, policy.releaseNotes || '');
       else hideUpdate();
     } catch (error) {
       console.warn('[CHALLENGER update check]', error);
