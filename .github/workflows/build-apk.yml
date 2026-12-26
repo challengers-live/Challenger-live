@@ -1,24 +1,39 @@
-name: Build CHALLENGER Android APK
+name: Build Signed CHALLENGER Release APK
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: "App version"
+        required: true
+        default: "2.1.2"
+      version_code:
+        description: "Android version code"
+        required: true
+        default: "21002"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    name: Build CHALLENGER APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Stop if this version is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          if gh release view "v$VERSION_NAME" >/dev/null 2>&1; then
+            echo "v$VERSION_NAME already exists. Use a new version."
+            exit 1
+          fi
+
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -27,115 +42,109 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Install dependencies
-        run: npm install
+        run: |
+          npm install
+          npm install --no-save @capacitor/assets
 
-      - name: Install Capacitor Assets
-        run: npm install --no-save @capacitor/assets
-
-      - name: Bundle native plugins
+      - name: Build native web app
         run: npm run build:native
 
-      - name: Prepare web files
+      - name: Prepare web assets
         run: |
           mkdir -p www
-          cp index.html www/index.html
-          cp native-plugins.js www/native-plugins.js
-
-          if [ -f assets/icon.png ]; then
-            echo "Custom icon found"
-          elif [ -f icon.png ]; then
-            mkdir -p assets
-            cp icon.png assets/icon.png
-            echo "Icon copied"
-          else
-            echo "No custom icon found"
+          if [ -d dist ]; then
+            cp -r dist/. www/
           fi
+          cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
 
-      - name: Add Android platform
+      - name: Add Android platform if missing
         run: |
           if [ ! -d android ]; then
             npx cap add android
-          else
-            echo "Android platform already exists"
           fi
 
-      - name: Generate Android icon
+      - name: Generate app icons
         run: |
-          if [ -f assets/icon.png ]; then
-            npx capacitor-assets generate --android
-          else
-            echo "Using default Android icon"
-          fi
+          mkdir -p assets
+          [ -f assets/logo.png ] || cp icon.png assets/logo.png
+          npx capacitor-assets generate --android
 
-      - name: Configure Android Deep Link
+      - name: Configure login deep link
         run: |
           python3 - <<'PY'
-          import xml.etree.ElementTree as ET
           from pathlib import Path
-
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          ANDROID = "http://schemas.android.com/apk/res/android"
-          ET.register_namespace("android", ANDROID)
-
-          tree = ET.parse(manifest)
-          root = tree.getroot()
-          application = root.find("application")
-          if application is None:
-              raise Exception("Application tag not found")
-
-          activity = None
-          for item in application.findall("activity"):
-              name = item.get(f"{{{ANDROID}}}name", "")
-              if name.endswith("MainActivity"):
-                  activity = item
-                  break
-          if activity is None:
-              raise Exception("MainActivity not found")
-
-          activity.set(f"{{{ANDROID}}}launchMode", "singleTask")
-
-          exists = False
-          for intent in activity.findall("intent-filter"):
-              for data in intent.findall("data"):
-                  if (
-                      data.get(f"{{{ANDROID}}}scheme") == "challengerapp"
-                      and data.get(f"{{{ANDROID}}}host") == "login-callback"
-                  ):
-                      exists = True
-
-          if not exists:
-              intent = ET.SubElement(activity, "intent-filter")
-              ET.SubElement(intent, "action", {
-                  f"{{{ANDROID}}}name": "android.intent.action.VIEW"})
-              ET.SubElement(intent, "category", {
-                  f"{{{ANDROID}}}name": "android.intent.category.DEFAULT"})
-              ET.SubElement(intent, "category", {
-                  f"{{{ANDROID}}}name": "android.intent.category.BROWSABLE"})
-              ET.SubElement(intent, "data", {
-                  f"{{{ANDROID}}}scheme": "challengerapp",
-                  f"{{{ANDROID}}}host": "login-callback"})
-
-          tree.write(manifest, encoding="utf-8", xml_declaration=True)
-          ET.parse(manifest)
-          print("Deep Link configured successfully")
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          if "challengerapp" not in s:
+              s = s.replace(
+                  "</activity>",
+                  """<intent-filter>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.DEFAULT" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="challengerapp" android:host="login-callback" />
+                  </intent-filter>
+                  </activity>"""
+              )
+              p.write_text(s)
           PY
 
       - name: Sync Capacitor
         run: npx cap sync android
 
-      - name: Build Android APK
-        working-directory: android
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/challenger-release.jks
+          cat >> android/app/build.gradle <<'GRADLE'
 
-      - name: Upload CHALLENGER APK
-        uses: actions/upload-artifact@v4
+          android {
+              defaultConfig {
+                  versionCode Integer.parseInt(System.getenv("VERSION_CODE"))
+                  versionName System.getenv("VERSION_NAME")
+              }
+              signingConfigs {
+                  release {
+                      storeFile file("challenger-release.jks")
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+          }
+          GRADLE
+
+      - name: Build signed APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Prepare APK
+        run: |
+          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -q "assets/public/app-update.js"
+          mkdir -p release
+          cp android/app/build/outputs/apk/release/app-release.apk release/CHALLENGER.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: CHALLENGER-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
+          tag_name: v${{ inputs.version_name }}
+          name: CHALLENGER ${{ inputs.version_name }}
+          body: "CHALLENGER Android app release."
+          files: release/CHALLENGER.apk
+          make_latest: true
