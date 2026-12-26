@@ -18,8 +18,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Stop if this version is already released
         env:
@@ -31,11 +33,13 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-node@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - uses: actions/setup-java@v4
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
@@ -51,9 +55,12 @@ jobs:
       - name: Prepare web assets
         run: |
           mkdir -p www
+          if [ -d dist ]; then
+            cp -r dist/. www/
+          fi
           cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
 
-      - name: Add Android platform
+      - name: Add Android platform if missing
         run: |
           if [ ! -d android ]; then
             npx cap add android
