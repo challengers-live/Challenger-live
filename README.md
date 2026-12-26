@@ -1,5 +1,11 @@
 # CHALLENGER: Student Guide (Detailed)
 
+## Android updates
+
+The native CHALLENGER app checks the hosted update policy at launch and whenever it resumes. If an update is mandatory, protected features remain locked until the installed version is verified. Downloads use Android DownloadManager and installation uses Android's official package installer. Normal website visitors are not affected.
+
+When a release is published through `.github/workflows/release-apk.yml`, the signed APK and `app-update.json` policy are updated automatically. Signing credentials stay in GitHub Actions secrets. A manually downloaded APK is not required after this updater is installed.
+
 CHALLENGER is a study app that keeps your notes, previous year questions (PYQ), e-books, video lectures, tests, quizzes, doubts and an AI helper in one place.
 
 ---

@@ -1,33 +1,56 @@
-name: Build Signed CHALLENGER Release APK
+name: Build, Publish and Publish CHALLENGER APK Update
 
 on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "App version"
+        description: "Android version name (for example 2.2.0)"
         required: true
-        default: "2.1.2"
+        type: string
       version_code:
-        description: "Android version code"
+        description: "Android version code (must be higher than the previous release)"
         required: true
-        default: "21002"
+        type: string
+      release_notes:
+        description: "What's new"
+        required: false
+        default: "Performance improvements and Android update support."
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: challenger-release
+  cancel-in-progress: false
+
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
+    env:
+      APK_PACKAGE: com.challenger.app
+      APK_FILE: release/CHALLENGER.apk
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Stop if this version is already released
+      - name: Validate release inputs
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -e
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || { echo "Invalid version name"; exit 1; }
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid version code"; exit 1; }
+          echo "Preparing CHALLENGER $VERSION_NAME ($VERSION_CODE)"
+
+      - name: Stop if release tag already exists
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ inputs.version_name }}
         run: |
+          set -e
           if gh release view "v$VERSION_NAME" >/dev/null 2>&1; then
             echo "v$VERSION_NAME already exists. Use a new version."
             exit 1
@@ -37,6 +60,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -44,65 +68,90 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install dependencies
+      - name: Verify signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          npm install
-          npm install --no-save @capacitor/assets
+          set -e
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            eval "value=\$$name"
+            [[ -n "$value" ]] || { echo "::error::$name is required for a signed release"; exit 1; }
+          done
 
-      - name: Build native web app
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build native plugin bundle
         run: npm run build:native
 
-      - name: Prepare web assets
+      - name: Prepare web assets and version
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
         run: |
+          set -e
           mkdir -p www
-          if [ -d dist ]; then
-            cp -r dist/. www/
-          fi
-          cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
+          cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js download.html icon.png app-update.json www/
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          version = os.environ["VERSION_NAME"]
+          p = Path("www/index.html")
+          s = p.read_text()
+          s = re.sub(r'<meta name="app-version" content="[^"]*"/>', f'<meta name="app-version" content="{version}"/>', s)
+          p.write_text(s)
+          PY
 
-      - name: Add Android platform if missing
+      - name: Ensure Android platform
         run: |
           if [ ! -d android ]; then
             npx cap add android
           fi
+          npx cap sync android
 
-      - name: Generate app icons
-        run: |
-          mkdir -p assets
-          rm -f assets/logo.png
-          for name in icon-only icon-foreground icon-background; do
-            cp icon.png "assets/$name.png"
-          done
-          npx capacitor-assets generate --android
-
-      - name: Configure login deep link
+      - name: Configure deep link
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("android/app/src/main/AndroidManifest.xml")
-          s = p.read_text()
-          if "challengerapp" not in s:
-              s = s.replace(
-                  "</activity>",
-                  """<intent-filter>
-                      <action android:name="android.intent.action.VIEW" />
-                      <category android:name="android.intent.category.DEFAULT" />
-                      <category android:name="android.intent.category.BROWSABLE" />
-                      <data android:scheme="challengerapp" android:host="login-callback" />
-                  </intent-filter>
-                  </activity>"""
-              )
-              p.write_text(s)
+          import xml.etree.ElementTree as ET
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          android = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", android)
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+          application = root.find("application")
+          activity = next((a for a in application.findall("activity") if a.get(f"{{{android}}}name", "").endswith("MainActivity")), None)
+          if activity is None:
+              raise SystemExit("MainActivity not found")
+          found = any(d.get(f"{{{android}}}scheme") == "challengerapp" and d.get(f"{{{android}}}host") == "login-callback"
+                      for intent in activity.findall("intent-filter") for d in intent.findall("data"))
+          if not found:
+              intent = ET.SubElement(activity, "intent-filter")
+              ET.SubElement(intent, "action", {f"{{{android}}}name": "android.intent.action.VIEW"})
+              ET.SubElement(intent, "category", {f"{{{android}}}name": "android.intent.category.DEFAULT"})
+              ET.SubElement(intent, "category", {f"{{{android}}}name": "android.intent.category.BROWSABLE"})
+              ET.SubElement(intent, "data", {f"{{{android}}}scheme": "challengerapp", f"{{{android}}}host": "login-callback"})
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+          manifest_text = manifest.read_text()
+          if 'REQUEST_INSTALL_PACKAGES' not in manifest_text:
+              manifest_text = manifest_text.replace("</manifest>", '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n</manifest>')
+              manifest.write_text(manifest_text)
           PY
 
-      - name: Sync Capacitor
-        run: npx cap sync android
-
-      - name: Configure release signing
+      - name: Configure signed release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
         run: |
+          set -e
           echo "$KEYSTORE_BASE64" | base64 --decode > android/app/challenger-release.jks
+          test -s android/app/challenger-release.jks
           cat >> android/app/build.gradle <<'GRADLE'
 
           android {
@@ -137,17 +186,102 @@ jobs:
           VERSION_CODE: ${{ inputs.version_code }}
         run: ./gradlew --no-daemon assembleRelease
 
-      - name: Prepare APK
+      - name: Prepare and validate APK
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          SIGNING_CERT_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
         run: |
-          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -q "assets/public/app-update.js"
+          set -e
+          source_apk="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$source_apk"
           mkdir -p release
-          cp android/app/build/outputs/apk/release/app-release.apk release/CHALLENGER.apk
+          cp "$source_apk" "$APK_FILE"
 
-      - name: Publish GitHub Release
+          AAPT="$ANDROID_HOME/build-tools/34.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          test -x "$AAPT" && test -x "$APKSIGNER"
+          badging="$("$AAPT" dump badging "$APK_FILE")"
+          echo "$badging" | grep -q "package: name='$APK_PACKAGE'"
+          echo "$badging" | grep -q "versionName='$VERSION_NAME'"
+          echo "$badging" | grep -q "versionCode='$VERSION_CODE'"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_FILE"
+          cert="$("$APKSIGNER" verify --print-certs "$APK_FILE" 2>&1 | awk '/SHA-256 digest:/{print $4; exit}')"
+          if [ -n "$SIGNING_CERT_SHA256" ]; then
+            cert=$(echo "$cert" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+            expected=$(echo "$SIGNING_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+            [ "$cert" = "$expected" ] || { echo "::error::APK signing certificate changed unexpectedly"; exit 1; }
+          fi
+          sha256sum "$APK_FILE" | awk '{print $1}' > release/CHALLENGER.apk.sha256
+          echo "Validated $APK_PACKAGE $VERSION_NAME ($VERSION_CODE)"
+
+      - name: Publish GitHub Release asset
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ inputs.version_name }}
           name: CHALLENGER ${{ inputs.version_name }}
-          body: "CHALLENGER Android app release."
-          files: release/CHALLENGER.apk
+          body: ${{ inputs.release_notes }}
+          files: |
+            release/CHALLENGER.apk
+            release/CHALLENGER.apk.sha256
           make_latest: true
+
+      - name: Generate and commit app update policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -e
+          gh release view "v$VERSION_NAME" --json assets --jq '.assets[] | select(.name=="CHALLENGER.apk") | .url' >/dev/null
+          APK_SHA=$(cat release/CHALLENGER.apk.sha256)
+          export APK_SHA
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          policy = {
+              "latestVersion": os.environ["VERSION_NAME"],
+              "minSupportedVersion": os.environ["VERSION_NAME"],
+              "forceUpdate": True,
+              "apkUrl": "https://github.com/challengers-live/Challenger-live/releases/download/v" + os.environ["VERSION_NAME"] + "/CHALLENGER.apk",
+              "sha256": os.environ["APK_SHA"],
+              "releaseNotes": os.environ["RELEASE_NOTES"]
+          }
+          Path("app-update.json").write_text(json.dumps(policy, indent=2) + "\n")
+          PY
+          env APK_SHA="$APK_SHA" npm run validate:update-policy
+          git add app-update.json
+          git diff --cached --quiet && exit 1
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Publish CHALLENGER update policy v$VERSION_NAME"
+          git push origin HEAD:main
+
+      - name: Wait for GitHub Pages and verify policy
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -e
+          url="https://challengers-live.github.io/Challenger-live/app-update.json"
+          for attempt in $(seq 1 60); do
+            if python3 - <<'PY'
+          import json, os, urllib.request
+          url = "https://challengers-live.github.io/Challenger-live/app-update.json"
+          try:
+              with urllib.request.urlopen(url + "?t=" + str(os.times().elapsed), timeout=15) as response:
+                  policy = json.load(response)
+              if policy.get("latestVersion") != os.environ["VERSION_NAME"]: raise SystemExit(1)
+              expected = "https://github.com/challengers-live/Challenger-live/releases/download/v" + os.environ["VERSION_NAME"] + "/CHALLENGER.apk"
+              if policy.get("apkUrl") != expected: raise SystemExit(1)
+              if not isinstance(policy.get("sha256"), str) or len(policy["sha256"]) != 64: raise SystemExit(1)
+          except Exception:
+              raise SystemExit(1)
+          PY
+            then
+              echo "Verified hosted update policy for $VERSION_NAME"
+              exit 0
+            fi
+            echo "Waiting for Pages deployment (attempt $attempt/60)…"
+            sleep 10
+          done
+          echo "::error::Published policy was not visible on GitHub Pages"
+          exit 1

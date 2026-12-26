@@ -1611,6 +1611,8 @@ html body #root div.sticky.top-0.z-40{box-shadow:0 1px 0 rgba(190,230,255,.55),0
 for(var n=0;n<14;n++){var f=document.createElement("i"),z=2+n%3,t=11+n%5*2;
 f.style.cssText="left:"+((n*37)%97+1)+"%;width:"+z+"px;height:"+z+"px;opacity:"+(.35+n%3*.15)+";animation-duration:"+t+"s;animation-delay:-"+(n*1.7)%t+"s";w.appendChild(f)}
 document.body.appendChild(w)})();</script>
+<style id="ch-scroll-and-layout-safety">html{overflow-x:hidden;-webkit-text-size-adjust:100%;text-size-adjust:100%}body{max-width:100%;overflow-x:hidden;-webkit-overflow-scrolling:touch}#root,main,section,aside,dialog,[role=dialog]{overscroll-behavior-y:auto}*{box-sizing:border-box}@media(max-width:768px),(hover:none){html,body{scroll-behavior:auto}input,textarea,select,button,a{touch-action:manipulation;-webkit-tap-highlight-color:transparent}}</style>
+<script id="ch-scroll-and-resource-safety">(function(){function idle(fn){window.requestIdleCallback?window.requestIdleCallback(fn,{timeout:1500}):setTimeout(fn,150)}idle(function(){document.querySelectorAll("img:not([loading])").forEach(function(img){var r=img.getBoundingClientRect();if(r.bottom>innerHeight+900&&r.top>innerHeight)img.loading="lazy";if(!img.hasAttribute("decoding"))img.decoding="async"})});window.addEventListener("pagehide",function(){document.querySelectorAll("video").forEach(function(v){if(v.pause&&!v.closest("[data-ch-playing]"))v.pause()})},{passive:true})})();</script>
 </body>
 </html>
 <!-- Shared PDF thumbnails for all visitors: works on student resource cards as well as newly rendered cards. -->

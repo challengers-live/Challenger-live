@@ -41,8 +41,7 @@ jobs:
       - name: Prepare web files
         run: |
           mkdir -p www
-          cp index.html www/index.html
-          cp native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
+          cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js download.html icon.png app-update.json www/
 
           if [ -f assets/icon.png ]; then
             echo "Custom icon found"

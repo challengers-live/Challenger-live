@@ -2,6 +2,6 @@
   "latestVersion": "2.1.0",
   "minSupportedVersion": "2.1.0",
   "forceUpdate": true,
-  "apkUrl": "https://challengers-live.github.io/Challenger-live/download.html",
+  "apkUrl": "https://github.com/challengers-live/Challenger-live/releases/latest/download/CHALLENGER.apk",
   "releaseNotes": "Mandatory app update with improved version checks."
 }
