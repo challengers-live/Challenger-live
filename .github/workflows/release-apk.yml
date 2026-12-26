@@ -1,0 +1,139 @@
+
+name: Build Signed CHALLENGER Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "App version"
+        required: true
+        default: "2.1.0"
+      version_code:
+        description: "Android version code"
+        required: true
+        default: "21000"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install dependencies
+        run: |
+          npm install
+          npm install --no-save @capacitor/assets
+
+      - name: Build native web app
+        run: npm run build:native
+
+      - name: Prepare web assets
+        run: |
+          mkdir -p www
+          if [ -d dist ]; then
+            cp -r dist/. www/
+          fi
+          cp index.html www/
+          if [ -f native-plugins.js ]; then
+            cp native-plugins.js www/
+          fi
+
+      - name: Generate app icons
+        run: npx capacitor-assets generate --android || true
+
+      - name: Add Android platform if missing
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+      - name: Configure login deep link
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          if "challengerapp" not in s:
+              s = s.replace(
+                  "</activity>",
+                  """<intent-filter>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.DEFAULT" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="challengerapp" android:host="login-callback" />
+                  </intent-filter>
+                  </activity>"""
+              )
+              p.write_text(s)
+          PY
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/challenger-release.jks
+          cat >> android/app/build.gradle <<'GRADLE'
+
+          android {
+              defaultConfig {
+                  versionCode Integer.parseInt(System.getenv("VERSION_CODE"))
+                  versionName System.getenv("VERSION_NAME")
+              }
+              signingConfigs {
+                  release {
+                      storeFile file("challenger-release.jks")
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+          }
+          GRADLE
+
+      - name: Build signed APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Prepare APK
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/release/app-release.apk release/CHALLENGER.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version_name }}
+          name: CHALLENGER ${{ inputs.version_name }}
+          body: "CHALLENGER Android app release."
+          files: release/CHALLENGER.apk
+          make_latest: true
