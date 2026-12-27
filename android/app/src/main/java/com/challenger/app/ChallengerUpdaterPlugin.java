@@ -20,19 +20,24 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 @CapacitorPlugin(name = "ChallengerUpdater")
 public class ChallengerUpdaterPlugin extends Plugin {
     private static final String APK_NAME = "CHALLENGER-latest.apk";
+    private static final Pattern APK_RELEASE_PATH = Pattern.compile(
+        "^/challengers-live/Challenger-live/releases/download/v\\d+\\.\\d+\\.\\d+(?:[-.][A-Za-z0-9.-]+)?/CHALLENGER\\.apk$");
 
     @PluginMethod
     public void download(PluginCall call) {
         String url = call.getString("url");
         String sha256 = call.getString("sha256", "");
-        if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) {
-            call.reject("A valid HTTPS APK URL is required");
+        if (!isAllowedApkUrl(url)) {
+            call.reject("An official CHALLENGER release APK URL is required");
             return;
         }
         sha256 = sha256.trim().toLowerCase(Locale.ROOT);
@@ -186,6 +191,24 @@ public class ChallengerUpdaterPlugin extends Plugin {
 
     static boolean matchesSha256(File file, String expected) {
         return isValidSha256(expected) && expected.equalsIgnoreCase(sha256(file));
+    }
+
+    static boolean isAllowedApkUrl(String value) {
+        if (value == null) return false;
+        try {
+            URI uri = new URI(value);
+            String path = uri.getPath();
+            return "https".equalsIgnoreCase(uri.getScheme())
+                && "github.com".equalsIgnoreCase(uri.getHost())
+                && uri.getPort() == -1
+                && uri.getUserInfo() == null
+                && uri.getQuery() == null
+                && uri.getFragment() == null
+                && path != null
+                && APK_RELEASE_PATH.matcher(path).matches();
+        } catch (URISyntaxException error) {
+            return false;
+        }
     }
 
     static String sha256(File file) {

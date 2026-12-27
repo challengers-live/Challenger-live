@@ -9,7 +9,7 @@
 
   var POLICY_URL = 'https://challengers-live.github.io/Challenger-live/app-update.json';
   var CACHE_KEY = 'challenger_update_policy_v1';
-  var APK_NAME_RE = /^CHALLENGER(?:-|_|\.).*\.apk$/i;
+  var POLICY_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
   var overlay = null;
   var checking = false;
   var downloadId = null;
@@ -39,11 +39,19 @@
   }
 
   function cachedPolicy() {
-    try { return JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch (_) { return null; }
+    try {
+      var cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      if (!cached || !Number.isFinite(cached.fetchedAt)) return null;
+      var age = Date.now() - cached.fetchedAt;
+      if (age < 0 || age > POLICY_CACHE_MAX_AGE_MS || !validPolicy(cached.policy)) return null;
+      return cached.policy;
+    } catch (_) { return null; }
   }
 
   function savePolicy(policy) {
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(policy)); } catch (_) {}
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ policy: policy, fetchedAt: Date.now() }));
+    } catch (_) {}
   }
 
   function validPolicy(policy) {
@@ -55,29 +63,27 @@
     if (!policy || typeof policy !== 'object') return false;
     if (!/^\d+(?:\.\d+){1,2}$/.test(String(policy.latestVersion || ''))) return false;
     if (!/^\d+(?:\.\d+){1,2}$/.test(String(policy.minSupportedVersion || ''))) return false;
-    if (typeof policy.apkUrl !== 'string' || !/^https:\/\//i.test(policy.apkUrl)) return false;
+    if (typeof policy.apkUrl !== 'string' ||
+        policy.apkUrl !== 'https://github.com/challengers-live/Challenger-live/releases/download/v' +
+          policy.latestVersion + '/CHALLENGER.apk') return false;
     if (policy.sha256 && !/^[a-f0-9]{64}$/i.test(String(policy.sha256))) return false;
     if (compareVersions(policy.latestVersion, policy.minSupportedVersion) < 0) return false;
     return true;
   }
 
-  async function fallbackPolicy() {
-    var policy = cachedPolicy();
-    if (!isEnforceablePolicy(policy)) policy = null;
-    try {
-      var response = await fetch('./app-update.json', { cache: 'no-store' });
-      if (response.ok) {
-        var bundled = await response.json();
-        var bundledIsNewer = !policy ||
-          compareVersions(bundled.latestVersion, policy.latestVersion) > 0;
-        var bundledRestoresChecksum = policy && !validPolicy(policy) &&
-          compareVersions(bundled.latestVersion, policy.latestVersion) >= 0;
-        if (validPolicy(bundled) && (bundledIsNewer || bundledRestoresChecksum)) {
-          policy = bundled;
-        }
-      }
-    } catch (_) {}
-    return policy;
+  function fallbackPolicy() {
+    return cachedPolicy();
+  }
+
+  function fetchRemotePolicy() {
+    var timer;
+    var timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () { reject(new Error('Update service timed out')); }, 10000);
+    });
+    return Promise.race([
+      fetch(POLICY_URL + '?t=' + Date.now(), { cache: 'no-store' }),
+      timeout
+    ]).finally(function () { clearTimeout(timer); });
   }
 
   function makeOverlay() {
@@ -123,6 +129,8 @@
 
   function showUpdate(installed, policy) {
     var el = makeOverlay();
+    el.querySelector('h1').textContent = 'Update Required';
+    el.querySelector('p').textContent = 'A newer CHALLENGER version is required to continue.';
     el.querySelector('#ch-update-version').textContent =
       'Installed: ' + installed + '  •  Available: ' + policy.latestVersion;
     var notes = el.querySelector('#ch-update-notes');
@@ -130,6 +138,27 @@
       notes.hidden = false;
       notes.textContent = 'What’s new: ' + policy.releaseNotes;
     } else notes.hidden = true;
+    el.querySelector('.ch-progress').hidden = false;
+    el.querySelector('#ch-update-now').textContent = 'Update Now';
+    el.classList.add('on');
+    if (document.documentElement.style.overflow !== 'hidden') {
+      previousOverflow = document.documentElement.style.overflow;
+      document.documentElement.style.overflow = 'hidden';
+    }
+  }
+
+  function showPolicyUnavailable() {
+    var el = makeOverlay();
+    el.querySelector('h1').textContent = 'Update Check Required';
+    el.querySelector('p').textContent =
+      'Connect to the internet to verify update requirements before continuing.';
+    el.querySelector('#ch-update-version').textContent = 'Update policy unavailable';
+    el.querySelector('#ch-update-notes').hidden = true;
+    el.querySelector('.ch-progress').hidden = true;
+    var button = el.querySelector('#ch-update-now');
+    button.textContent = 'Retry';
+    button.disabled = false;
+    setStatus('The current update policy could not be verified.');
     el.classList.add('on');
     if (document.documentElement.style.overflow !== 'hidden') {
       previousOverflow = document.documentElement.style.overflow;
@@ -154,12 +183,16 @@
   }
 
   async function startUpdate() {
+    if (!activePolicy) {
+      await checkUpdate();
+      return;
+    }
     if (!overlay) makeOverlay();
     var button = overlay.querySelector('#ch-update-now');
     button.disabled = true;
     setProgress(0);
     setStatus('Preparing secure download…');
-    var policy = activePolicy || cachedPolicy();
+    var policy = activePolicy;
     if (!validPolicy(policy)) {
       setStatus('A verified update policy is unavailable. Reconnect and retry.');
       button.disabled = false;
@@ -221,20 +254,22 @@
   async function checkUpdate() {
     if (checking) return;
     checking = true;
+    activePolicy = null;
     try {
       var installed = await getInstalledVersion();
       var policy = null;
       try {
-        var response = await fetch(POLICY_URL + '?t=' + Date.now(), { cache: 'no-store' });
+        var response = await fetchRemotePolicy();
         if (!response.ok) throw new Error('Update service unavailable');
         var candidate = await response.json();
         if (!validPolicy(candidate)) throw new Error('Invalid update policy');
         policy = candidate;
         savePolicy(policy);
       } catch (networkError) {
-        policy = await fallbackPolicy();
+        policy = fallbackPolicy();
         if (!policy) {
           console.warn('[CHALLENGER update] policy unavailable or invalid');
+          showPolicyUnavailable();
           return;
         }
       }
@@ -246,6 +281,7 @@
       else hideUpdate();
     } catch (error) {
       console.warn('[CHALLENGER update check]', error);
+      if (!activePolicy) showPolicyUnavailable();
     } finally {
       checking = false;
     }

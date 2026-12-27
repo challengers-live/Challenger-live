@@ -42,7 +42,7 @@ jobs:
           VERSION_CODE: ${{ inputs.version_code }}
         run: |
           set -e
-          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || { echo "Invalid version name"; exit 1; }
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version name"; exit 1; }
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid version code"; exit 1; }
           echo "Preparing CHALLENGER $VERSION_NAME ($VERSION_CODE)"
 
@@ -60,7 +60,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Setup Java
@@ -228,7 +228,7 @@ jobs:
           echo "$badging" | grep -q "versionName='$VERSION_NAME'"
           echo "$badging" | grep -q "versionCode='$VERSION_CODE'"
           "$APKSIGNER" verify --verbose --print-certs "$APK_FILE"
-          cert="$("$APKSIGNER" verify --print-certs "$APK_FILE" 2>&1 | awk '/SHA-256 digest:/{print $4; exit}')"
+          cert="$("$APKSIGNER" verify --print-certs "$APK_FILE" 2>&1 | awk -F': ' '/certificate SHA-256 digest:/{print $NF; found=1} END {if (!found) exit 1}')"
           cert=$(echo "$cert" | tr '[:upper:]' '[:lower:]' | tr -d ':')
           expected=$(echo "$SIGNING_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ':')
           [ "$cert" = "$expected" ] || { echo "::error::APK signing certificate changed unexpectedly"; exit 1; }
@@ -255,6 +255,13 @@ jobs:
           set -e
           gh release view "v$VERSION_NAME" --json assets --jq 'any(.assets[]; .name=="CHALLENGER.apk")' | grep -qx true
           APK_SHA=$(cat release/CHALLENGER.apk.sha256)
+          published_dir="$RUNNER_TEMP/verified-release"
+          mkdir -p "$published_dir"
+          gh release download "v$VERSION_NAME" --pattern CHALLENGER.apk --dir "$published_dir"
+          published_apk="$published_dir/CHALLENGER.apk"
+          published_sha=$(sha256sum "$published_apk" | awk '{print $1}')
+          [ "$published_sha" = "$APK_SHA" ] || { echo "::error::Published APK checksum differs from the verified build"; exit 1; }
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$published_apk"
           export APK_SHA
           python3 - <<'PY'
           import json, os
@@ -281,6 +288,8 @@ jobs:
           VERSION_NAME: ${{ inputs.version_name }}
         run: |
           set -e
+          EXPECTED_SHA256="$(cat release/CHALLENGER.apk.sha256)"
+          export EXPECTED_SHA256
           url="https://challengers-live.github.io/Challenger-live/app-update.json"
           for attempt in $(seq 1 60); do
             if python3 - <<'PY'
@@ -292,7 +301,7 @@ jobs:
               if policy.get("latestVersion") != os.environ["VERSION_NAME"]: raise SystemExit(1)
               expected = "https://github.com/challengers-live/Challenger-live/releases/download/v" + os.environ["VERSION_NAME"] + "/CHALLENGER.apk"
               if policy.get("apkUrl") != expected: raise SystemExit(1)
-              if not isinstance(policy.get("sha256"), str) or len(policy["sha256"]) != 64: raise SystemExit(1)
+              if policy.get("sha256") != os.environ["EXPECTED_SHA256"]: raise SystemExit(1)
           except Exception:
               raise SystemExit(1)
           PY

@@ -28,4 +28,18 @@ public class ChallengerUpdaterPluginTest {
             assertTrue(file.delete());
         }
     }
+
+    @Test
+    public void acceptsOnlyOfficialReleaseApkUrls() {
+        assertTrue(ChallengerUpdaterPlugin.isAllowedApkUrl(
+            "https://github.com/challengers-live/Challenger-live/releases/download/v2.2.0/CHALLENGER.apk"));
+        assertFalse(ChallengerUpdaterPlugin.isAllowedApkUrl(
+            "https://github.com.evil.example/challengers-live/Challenger-live/releases/download/v2.2.0/CHALLENGER.apk"));
+        assertFalse(ChallengerUpdaterPlugin.isAllowedApkUrl(
+            "https://attacker.example/CHALLENGER.apk"));
+        assertFalse(ChallengerUpdaterPlugin.isAllowedApkUrl(
+            "https://github.com@attacker.example/challengers-live/Challenger-live/releases/download/v2.2.0/CHALLENGER.apk"));
+        assertFalse(ChallengerUpdaterPlugin.isAllowedApkUrl(
+            "https://github.com/challengers-live/Challenger-live/releases/download/v2.2.0/CHALLENGER.apk?redirect=evil"));
+    }
 }
