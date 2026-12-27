@@ -1,415 +1,400 @@
-name: CHALLENGER Official APK
+name: Build CHALLENGER Official Android APK
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: challenger-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-apk:
-    name: Build Signed Official APK
+  build:
+    name: Build Signed CHALLENGER APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     env:
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      SIGNING_CERT_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android Build Tools
+      - name: Locate Android SDK
         run: |
-          sdkmanager "platform-tools" "build-tools;35.0.0"
+          set -euo pipefail
 
-          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          SDK="$ANDROID_HOME"
 
-      - name: Install Dependencies
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK not found"
+            exit 1
+          fi
+
+          SDKMANAGER=$(find "$SDK/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null \
+            | sort -V | tail -1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Android SDK found"
+          "$SDKMANAGER" --version
+
+      - name: Accept Android SDK Licenses
         run: |
+          set -euo pipefail
+          yes | "$SDKMANAGER" --licenses || true
+
+      - name: Install Android SDK Packages
+        run: |
+          set -euo pipefail
+
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          "$SDKMANAGER" --list_installed
+
+      - name: Add Android Build Tools to PATH
+        run: |
+          set -euo pipefail
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+
+          if [ ! -x "$BUILD_TOOLS/apksigner" ]; then
+            echo "::error::apksigner not found"
+            exit 1
+          fi
+
+          echo "$BUILD_TOOLS" >> "$GITHUB_PATH"
+
+          "$BUILD_TOOLS/apksigner" version
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
           npm install
+
+      - name: Install Capacitor Assets
+        run: |
+          set -euo pipefail
           npm install --no-save @capacitor/assets
 
-      - name: Build Native Web App
+      - name: Bundle native plugins
         run: |
+          set -euo pipefail
           npm run build:native
 
-      - name: Prepare Web Directory
+      - name: Prepare web files
         run: |
+          set -euo pipefail
+
           mkdir -p www
 
-          if [ -f index.html ]; then
-            cp index.html www/index.html
-          fi
+          test -s index.html
+
+          cp index.html www/index.html
 
           for file in native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js; do
             if [ -f "$file" ]; then
               cp "$file" www/
+            else
+              echo "::warning::Optional web file missing: $file"
             fi
           done
 
-      - name: Generate Android Platform
+          if [ -f assets/icon.png ]; then
+            echo "Custom icon found"
+          elif [ -f icon.png ]; then
+            mkdir -p assets
+            cp icon.png assets/icon.png
+            echo "Icon copied"
+          else
+            echo "No custom icon found"
+          fi
+
+      - name: Add Android platform
         run: |
+          set -euo pipefail
+
           if [ ! -d android ]; then
             npx cap add android
           fi
 
-      - name: Generate App Icons
+          test -f android/gradlew
+          test -f android/app/build.gradle
+
+      - name: Generate Android icon
         run: |
+          set -euo pipefail
+
           if [ -f assets/icon.png ]; then
             npx capacitor-assets generate --android
+          else
+            echo "Using existing Android launcher icons"
           fi
 
-      - name: Configure Deep Link
+      - name: Configure Android Deep Link
         run: |
-          python3 <<'PY'
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
           from pathlib import Path
 
-          p = Path("android/app/src/main/AndroidManifest.xml")
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          A = "http://schemas.android.com/apk/res/android"
 
-          if not p.exists():
-              raise SystemExit("AndroidManifest.xml not found")
+          ET.register_namespace("android", A)
 
-          s = p.read_text()
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+          app = root.find("application")
 
-          if "challengerapp" not in s:
-              s = s.replace(
-                  "</activity>",
-                  """
-                  <intent-filter>
-                      <action android:name="android.intent.action.VIEW" />
-                      <category android:name="android.intent.category.DEFAULT" />
-                      <category android:name="android.intent.category.BROWSABLE" />
-                      <data android:scheme="challengerapp"
-                            android:host="login-callback" />
-                  </intent-filter>
-                  </activity>
-                  """,
-                  1
-              )
+          if app is None:
+              raise RuntimeError("Application tag not found")
 
-          p.write_text(s)
+          activity = next(
+              (
+                  x for x in app.findall("activity")
+                  if x.get(f"{{{A}}}name", "").endswith("MainActivity")
+              ),
+              None
+          )
+
+          if activity is None:
+              raise RuntimeError("MainActivity not found")
+
+          activity.set(f"{{{A}}}launchMode", "singleTask")
+
+          found = False
+
+          for intent in activity.findall("intent-filter"):
+              for data in intent.findall("data"):
+                  if (
+                      data.get(f"{{{A}}}scheme") == "challengerapp"
+                      and data.get(f"{{{A}}}host") == "login-callback"
+                  ):
+                      found = True
+
+          if not found:
+              intent = ET.SubElement(activity, "intent-filter")
+
+              ET.SubElement(intent, "action", {
+                  f"{{{A}}}name": "android.intent.action.VIEW"
+              })
+
+              ET.SubElement(intent, "category", {
+                  f"{{{A}}}name": "android.intent.category.DEFAULT"
+              })
+
+              ET.SubElement(intent, "category", {
+                  f"{{{A}}}name": "android.intent.category.BROWSABLE"
+              })
+
+              ET.SubElement(intent, "data", {
+                  f"{{{A}}}scheme": "challengerapp",
+                  f"{{{A}}}host": "login-callback"
+              })
+
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+          ET.parse(manifest)
+
+          print("Deep Link configured successfully")
           PY
 
       - name: Sync Capacitor
         run: |
+          set -euo pipefail
           npx cap sync android
 
-      - name: Decode Signing Keystore
+      - name: Decode Production Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
 
-          test -n "$KEYSTORE_BASE64"
-          test -n "$KEYSTORE_PASSWORD"
-          test -n "$KEY_ALIAS"
-          test -n "$KEY_PASSWORD"
-          test -n "$SIGNING_CERT_SHA256"
-
-          echo "$KEYSTORE_BASE64" | base64 --decode \
-            > android/app/challenger-release.jks
-
-          test -s android/app/challenger-release.jks
-
-      - name: Verify Keystore Certificate
-        run: |
-          set -euo pipefail
-
-          ACTUAL=$(
-            keytool -list -v \
-              -keystore android/app/challenger-release.jks \
-              -alias "$KEY_ALIAS" \
-              -storepass "$KEYSTORE_PASSWORD" \
-              -keypass "$KEY_PASSWORD" \
-              | awk -F'SHA256: ' '/SHA256:/{print $2;exit}' \
-              | tr -d ':' \
-              | tr '[:lower:]' '[:upper:]'
-          )
-
-          EXPECTED=$(
-            echo "$SIGNING_CERT_SHA256" \
-              | tr -d ':' \
-              | tr '[:lower:]' '[:upper:]'
-          )
-
-          echo "Expected certificate: $EXPECTED"
-          echo "Actual certificate:   $ACTUAL"
-
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "Certificate fingerprint mismatch!"
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 missing"
             exit 1
           fi
 
-          echo "Certificate verified successfully."
+          mkdir -p android/app
 
-      - name: Configure Gradle Release Signing
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > android/app/challenger-release.jks
+
+          test -s android/app/challenger-release.jks
+
+          chmod 600 android/app/challenger-release.jks
+
+          echo "Production keystore decoded successfully"
+
+      - name: Verify Production Signing Certificate
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
         run: |
-          python3 <<'PY'
-          from pathlib import Path
-          import re
+          set -euo pipefail
 
-          path = Path("android/app/build.gradle")
+          if [ -z "$KEYSTORE_PASSWORD" ] || \
+             [ -z "$KEY_ALIAS" ] || \
+             [ -z "$KEY_PASSWORD" ] || \
+             [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::Required signing secrets are missing"
+            exit 1
+          fi
 
-          if not path.exists():
-              raise SystemExit("android/app/build.gradle not found")
+          CERT_INFO=$(keytool -list -v \
+            -keystore android/app/challenger-release.jks \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS")
 
-          text = path.read_text()
+          ACTUAL_SHA256=$(printf '%s\n' "$CERT_INFO" \
+            | grep -i 'SHA256:' \
+            | head -1 \
+            | sed 's/.*SHA256: *//' \
+            | tr -d ':' \
+            | tr '[:upper:]' '[:lower:]')
 
-          def matching_brace(source, opening):
-              depth = 0
-              quote = None
-              escaped = False
-              line_comment = False
-              block_comment = False
+          EXPECTED_SHA256=$(printf '%s' "$EXPECTED_SHA256" \
+            | tr -d ':' \
+            | tr '[:upper:]' '[:lower:]')
 
-              i = opening
+          if [ -z "$ACTUAL_SHA256" ] || \
+             [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Production certificate fingerprint mismatch"
+            exit 1
+          fi
 
-              while i < len(source):
-                  c = source[i]
-                  n = source[i + 1] if i + 1 < len(source) else ""
+          echo "Production certificate verification PASSED"
 
-                  if line_comment:
-                      if c == "\n":
-                          line_comment = False
-                      i += 1
-                      continue
+      - name: Create Gradle Signing Init Script
+        run: |
+          set -euo pipefail
 
-                  if block_comment:
-                      if c == "*" and n == "/":
-                          block_comment = False
-                          i += 2
-                          continue
-                      i += 1
-                      continue
+          cat > signing.init.gradle <<'GRADLE'
+          allprojects { project ->
+              project.plugins.withId("com.android.application") {
+                  project.afterEvaluate {
+                      def android = project.extensions.findByName("android")
 
-                  if quote:
-                      if escaped:
-                          escaped = False
-                      elif c == "\\":
-                          escaped = True
-                      elif c == quote:
-                          quote = None
-                      i += 1
-                      continue
+                      def signing = android.signingConfigs.findByName("challengerRelease")
 
-                  if c == "/" and n == "/":
-                      line_comment = True
-                      i += 2
-                      continue
+                      if (signing == null) {
+                          signing = android.signingConfigs.create("challengerRelease")
+                      }
 
-                  if c == "/" and n == "*":
-                      block_comment = True
-                      i += 2
-                      continue
+                      signing.storeFile = project.file("challenger-release.jks")
+                      signing.storePassword = System.getenv("KEYSTORE_PASSWORD")
+                      signing.keyAlias = System.getenv("KEY_ALIAS")
+                      signing.keyPassword = System.getenv("KEY_PASSWORD")
 
-                  if c in ("'", '"'):
-                      quote = c
-                      i += 1
-                      continue
+                      def releaseType = android.buildTypes.findByName("release")
 
-                  if c == "{":
-                      depth += 1
+                      if (releaseType == null) {
+                          throw new GradleException("Release build type not found")
+                      }
 
-                  elif c == "}":
-                      depth -= 1
+                      releaseType.signingConfig = signing
 
-                      if depth == 0:
-                          return i
-
-                  i += 1
-
-              raise SystemExit("Unmatched Gradle braces")
-
-          def find_block(source, name, start=0):
-              pattern = re.compile(r"\b" + re.escape(name) + r"\s*\{")
-              match = pattern.search(source, start)
-
-              if not match:
-                  return None
-
-              opening = source.find("{", match.start())
-              closing = matching_brace(source, opening)
-
-              return match.start(), opening, closing
-
-          android_block = find_block(text, "android")
-
-          if not android_block:
-              raise SystemExit("Existing android {} block not found")
-
-          a_start, a_open, a_close = android_block
-
-          android_body = text[a_open + 1:a_close]
-
-          signing_config = """
-              signingConfigs {
-                  release {
-                      storeFile file("challenger-release.jks")
-                      storePassword System.getenv("KEYSTORE_PASSWORD")
-                      keyAlias System.getenv("KEY_ALIAS")
-                      keyPassword System.getenv("KEY_PASSWORD")
+                      println("CHALLENGER production signing configured")
                   }
               }
-          """
+          }
+          GRADLE
 
-          # Remove any previous signingConfigs block so the
-          # workflow does not create duplicate release configs.
-          existing = find_block(android_body, "signingConfigs")
-
-          if existing:
-              s_start, s_open, s_close = existing
-
-              android_body = (
-                  android_body[:s_start]
-                  + android_body[s_close + 1:]
-              )
-
-          # Insert signingConfigs into the android block.
-          build_types = find_block(android_body, "buildTypes")
-
-          if build_types:
-              b_start = build_types[0]
-
-              android_body = (
-                  android_body[:b_start]
-                  + signing_config
-                  + "\n"
-                  + android_body[b_start:]
-              )
-          else:
-              android_body += "\n" + signing_config + """
-                  buildTypes {
-                      release {
-                          signingConfig signingConfigs.release
-                      }
-                  }
-              """
-
-          # Locate buildTypes.release and attach signing config
-          # ONLY inside the release build type.
-          build_types = find_block(android_body, "buildTypes")
-
-          if not build_types:
-              raise SystemExit("Could not locate buildTypes")
-
-          b_start, b_open, b_close = build_types
-
-          build_body = android_body[b_open + 1:b_close]
-
-          release_block = find_block(build_body, "release")
-
-          if not release_block:
-              build_body += """
-                  release {
-                      signingConfig signingConfigs.release
-                  }
-              """
-          else:
-              r_start, r_open, r_close = release_block
-
-              release_body = build_body[r_open + 1:r_close]
-
-              release_body = re.sub(
-                  r"(?m)^\s*signingConfig\s+.*(?:\n|$)",
-                  "",
-                  release_body
-              )
-
-              release_body += """
-                      signingConfig signingConfigs.release
-              """
-
-              build_body = (
-                  build_body[:r_open + 1]
-                  + release_body
-                  + build_body[r_close:]
-              )
-
-          android_body = (
-              android_body[:b_open + 1]
-              + build_body
-              + android_body[b_close:]
-          )
-
-          text = (
-              text[:a_open + 1]
-              + android_body
-              + text[a_close:]
-          )
-
-          path.write_text(text)
-
-          print("Release signing configured correctly.")
-          PY
+          test -s signing.init.gradle
 
       - name: Build Signed Release APK
         working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+
           chmod +x gradlew
 
-          ./gradlew --no-daemon \
+          ./gradlew \
+            --no-daemon \
             --stacktrace \
+            -I ../signing.init.gradle \
             assembleRelease
 
       - name: Verify APK Signature
+        env:
+          EXPECTED_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
 
           APK="android/app/build/outputs/apk/release/app-release.apk"
 
-          test -f "$APK"
-
-          apksigner verify --verbose --print-certs "$APK"
-
-          ACTUAL=$(
-            apksigner verify --print-certs "$APK" \
-              | awk -F': ' '/certificate SHA-256 digest:/{print $2;exit}' \
-              | tr -d ':' \
-              | tr '[:lower:]' '[:upper:]'
-          )
-
-          EXPECTED=$(
-            echo "$SIGNING_CERT_SHA256" \
-              | tr -d ':' \
-              | tr '[:lower:]' '[:upper:]'
-          )
-
-          echo "APK certificate: $ACTUAL"
-
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "APK certificate mismatch!"
+          if [ ! -s "$APK" ]; then
+            echo "::error::Release APK not found"
             exit 1
           fi
 
-          echo "APK signature verified."
+          apksigner verify --verbose --print-certs "$APK"
+
+          APK_SHA=$(apksigner verify --print-certs "$APK" \
+            | grep 'Signer #1 certificate SHA-256 digest:' \
+            | head -1 \
+            | awk '{print $NF}' \
+            | tr '[:upper:]' '[:lower:]')
+
+          EXPECTED=$(printf '%s' "$EXPECTED_SHA256" \
+            | tr -d ':' \
+            | tr '[:upper:]' '[:lower:]')
+
+          if [ -z "$APK_SHA" ] || [ "$APK_SHA" != "$EXPECTED" ]; then
+            echo "::error::Signed APK certificate mismatch"
+            exit 1
+          fi
+
+          echo "APK signature verification PASSED"
 
       - name: Rename Official APK
         run: |
+          set -euo pipefail
+
           mkdir -p release
 
           cp android/app/build/outputs/apk/release/app-release.apk \
-            release/Challenger.official.apk
+             release/Challenger.official.apk
+
+          test -s release/Challenger.official.apk
+
+          sha256sum release/Challenger.official.apk
 
       - name: Upload Official APK
         uses: actions/upload-artifact@v4
