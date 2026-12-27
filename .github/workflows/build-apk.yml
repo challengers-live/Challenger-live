@@ -19,6 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,19 +38,64 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Locate Android SDK
+        run: |
+          set -euo pipefail
+
+          SDK="$ANDROID_HOME"
+
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK not found on GitHub runner"
+            exit 1
+          fi
+
+          SDKMANAGER=$(find "$SDK/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null \
+            | sort -V | tail -1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Android SDK found"
+          "$SDKMANAGER" --version
+
+      - name: Accept Android SDK Licenses
+        run: |
+          set -euo pipefail
+
+          yes | "$SDKMANAGER" --licenses || true
 
       - name: Install Android SDK Packages
         run: |
           set -euo pipefail
 
-          sdkmanager \
+          "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-          sdkmanager --list_installed
+          "$SDKMANAGER" --list_installed
+
+      - name: Add Android Build Tools to PATH
+        run: |
+          set -euo pipefail
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+
+          if [ ! -x "$BUILD_TOOLS/apksigner" ]; then
+            echo "::error::apksigner not found"
+            exit 1
+          fi
+
+          echo "$BUILD_TOOLS" >> "$GITHUB_PATH"
+
+          "$BUILD_TOOLS/apksigner" version
 
       - name: Install dependencies
         run: |
@@ -380,28 +429,6 @@ jobs:
           ./gradlew --no-daemon \
             --stacktrace \
             assembleRelease
-
-      - name: Locate Android SDK Build Tools
-        run: |
-          set -euo pipefail
-
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-
-          if [ -z "$SDK" ]; then
-            echo "::error::Android SDK path not found"
-            exit 1
-          fi
-
-          BUILD_TOOLS="$SDK/build-tools/35.0.0"
-
-          if [ ! -x "$BUILD_TOOLS/apksigner" ]; then
-            echo "::error::apksigner missing from build-tools 35.0.0"
-            exit 1
-          fi
-
-          echo "$BUILD_TOOLS" >> "$GITHUB_PATH"
-
-          "$BUILD_TOOLS/apksigner" version
 
       - name: Verify APK Signature
         env:
