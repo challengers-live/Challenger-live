@@ -3,19 +3,30 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build:native": "esbuild native-plugins.entry.js --bundle --format=iife --outfile=native-plugins.js"
+    "build:native": "esbuild native-plugins.entry.js --bundle --format=iife --outfile=native-plugins.js",
+    "test": "node --test",
+    "validate:update-policy": "node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('app-update.json','utf8'));const url='https://github.com/challengers-live/Challenger-live/releases/download/v'+p.latestVersion+'/CHALLENGER.apk';if(!/^\\d+(?:\\.\\d+){1,2}$/.test(p.latestVersion)||!/^\\d+(?:\\.\\d+){1,2}$/.test(p.minSupportedVersion)||p.apkUrl!==url||!/^[a-f0-9]{64}$/i.test(p.sha256))process.exit(1);console.log(p.latestVersion)\""
   },
   "dependencies": {
     "@capacitor/android": "^6.2.1",
     "@capacitor/app": "^6.0.2",
     "@capacitor/browser": "^6.0.4",
-    "@capacitor/cli": "^6.2.1",
     "@capacitor/core": "^6.2.1",
     "@capacitor/filesystem": "^6.0.3",
     "@capacitor/share": "^6.0.3"
   },
   "devDependencies": {
-    "esbuild": "^0.24.0",
-    "@capacitor/assets": "^3.0.5"
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^6.2.1",
+    "esbuild": "^0.28.2"
+  },
+  "overrides": {
+    "@capacitor/cli": {
+      "tar": "^8.0.2",
+      "rimraf": "^6.1.6"
+    },
+    "@capacitor/assets": {
+      "node-html-parser": "^9.0.23"
+    }
   }
 }

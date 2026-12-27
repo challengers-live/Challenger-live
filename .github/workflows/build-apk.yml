@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+      - feat/automated-android-updates
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -12,7 +16,7 @@ permissions:
 jobs:
   build:
     name: Build CHALLENGER APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -21,7 +25,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -41,8 +45,7 @@ jobs:
       - name: Prepare web files
         run: |
           mkdir -p www
-          cp index.html www/index.html
-          cp native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
+          cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js download.html icon.png app-update.json www/
 
           if [ -f assets/icon.png ]; then
             echo "Custom icon found"
@@ -123,14 +126,32 @@ jobs:
           print("Deep Link configured successfully")
           PY
 
+      - name: Patch Capacitor CLI tar interop
+        run: node scripts/patch-capacitor-cli.js
+
       - name: Sync Capacitor
         run: npx cap sync android
 
       - name: Build Android APK
         working-directory: android
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest assembleDebugAndroidTest
+
+      - name: Enable KVM access for emulator
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          test -e /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Run Android instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          disable-linux-hw-accel: false
+          script: cd android && ./gradlew --no-daemon connectedDebugAndroidTest
 
       - name: Upload CHALLENGER APK
         uses: actions/upload-artifact@v4
