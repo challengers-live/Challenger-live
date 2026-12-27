@@ -16,7 +16,7 @@ permissions:
 jobs:
   build:
     name: Build CHALLENGER APK
-    runs-on: ubuntu-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -135,8 +135,6 @@ jobs:
 
       - name: Run Android instrumentation tests
         uses: reactivecircus/android-emulator-runner@v2
-        env:
-          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 34
           target: google_apis
