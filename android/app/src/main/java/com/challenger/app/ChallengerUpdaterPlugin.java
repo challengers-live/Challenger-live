@@ -35,6 +35,11 @@ public class ChallengerUpdaterPlugin extends Plugin {
             call.reject("A valid HTTPS APK URL is required");
             return;
         }
+        sha256 = sha256.trim().toLowerCase(Locale.ROOT);
+        if (!isValidSha256(sha256)) {
+            call.reject("A valid APK SHA-256 checksum is required");
+            return;
+        }
 
         Context context = getContext();
         File apk = new File(context.getCacheDir(), APK_NAME);
@@ -58,7 +63,7 @@ public class ChallengerUpdaterPlugin extends Plugin {
         long id = manager.enqueue(request);
         JSObject result = new JSObject();
         result.put("downloadId", id);
-        result.put("sha256", sha256 == null ? "" : sha256.trim().toLowerCase(Locale.ROOT));
+        result.put("sha256", sha256);
         call.resolve(result);
     }
 
@@ -67,6 +72,11 @@ public class ChallengerUpdaterPlugin extends Plugin {
         long id = call.getLong("downloadId", -1L);
         if (id < 0) {
             call.reject("Invalid download ID");
+            return;
+        }
+        String expected = call.getString("sha256", "").trim().toLowerCase(Locale.ROOT);
+        if (!isValidSha256(expected)) {
+            call.reject("A valid APK SHA-256 checksum is required");
             return;
         }
         DownloadManager manager = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
@@ -111,14 +121,9 @@ public class ChallengerUpdaterPlugin extends Plugin {
                 result.put("status", "failed");
                 result.put("reason", "Downloaded APK is empty or missing");
             } else {
-                String expected = call.getString("sha256", "").trim().toLowerCase(Locale.ROOT);
-                if (!expected.isEmpty()) {
-                    String actual = sha256(apk);
-                    if (actual == null || !expected.equals(actual)) {
-                        result.put("status", "failed");
-                        result.put("reason", "APK integrity verification failed");
-                        return;
-                    }
+                if (!matchesSha256(apk, expected)) {
+                    call.reject("APK integrity verification failed");
+                    return;
                 }
                 result.put("status", "success");
                 result.put("progress", 100);
@@ -175,7 +180,15 @@ public class ChallengerUpdaterPlugin extends Plugin {
         }
     }
 
-    private String sha256(File file) {
+    static boolean isValidSha256(String value) {
+        return value != null && value.matches("[a-fA-F0-9]{64}");
+    }
+
+    static boolean matchesSha256(File file, String expected) {
+        return isValidSha256(expected) && expected.equalsIgnoreCase(sha256(file));
+    }
+
+    static String sha256(File file) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (FileInputStream input = new FileInputStream(file)) {

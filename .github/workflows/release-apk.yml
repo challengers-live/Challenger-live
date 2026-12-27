@@ -26,6 +26,7 @@ concurrency:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       APK_PACKAGE: com.challenger.app
@@ -68,18 +69,39 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Reject version-code downgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh release view --json tagName --jq .tagName)"
+          gh release download "$latest_tag" --pattern CHALLENGER.apk --dir "$RUNNER_TEMP/latest-release"
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -x "$aapt"
+          latest_package="$("$aapt" dump badging "$RUNNER_TEMP/latest-release/CHALLENGER.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          latest_code="$("$aapt" dump badging "$RUNNER_TEMP/latest-release/CHALLENGER.apk" | sed -n "s/^package:.*versionCode='\([0-9][0-9]*\)'.*/\1/p")"
+          [ "$latest_package" = "$APK_PACKAGE" ] || { echo "::error::Latest release APK has an unexpected package ID"; exit 1; }
+          [[ "$latest_code" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Could not read the latest release version code"; exit 1; }
+          python3 - "$VERSION_CODE" "$latest_code" <<'PY'
+          import sys
+          requested, latest = map(int, sys.argv[1:])
+          if requested <= latest or requested > 2147483647:
+              raise SystemExit("Version code must be greater than the latest release and fit Android's integer limit")
+          PY
+
       - name: Verify signing secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SIGNING_CERT_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
         run: |
           set -e
-          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            eval "value=\$$name"
-            [[ -n "$value" ]] || { echo "::error::$name is required for a signed release"; exit 1; }
-          done
+          [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" && -n "$SIGNING_CERT_SHA256" ]] || { echo "::error::All signing secrets are required for a signed release"; exit 1; }
+          fingerprint=$(echo "$SIGNING_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::SIGNING_CERT_SHA256 must be a SHA-256 certificate fingerprint"; exit 1; }
 
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -207,11 +229,9 @@ jobs:
           echo "$badging" | grep -q "versionCode='$VERSION_CODE'"
           "$APKSIGNER" verify --verbose --print-certs "$APK_FILE"
           cert="$("$APKSIGNER" verify --print-certs "$APK_FILE" 2>&1 | awk '/SHA-256 digest:/{print $4; exit}')"
-          if [ -n "$SIGNING_CERT_SHA256" ]; then
-            cert=$(echo "$cert" | tr '[:upper:]' '[:lower:]' | tr -d ':')
-            expected=$(echo "$SIGNING_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ':')
-            [ "$cert" = "$expected" ] || { echo "::error::APK signing certificate changed unexpectedly"; exit 1; }
-          fi
+          cert=$(echo "$cert" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          expected=$(echo "$SIGNING_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          [ "$cert" = "$expected" ] || { echo "::error::APK signing certificate changed unexpectedly"; exit 1; }
           sha256sum "$APK_FILE" | awk '{print $1}' > release/CHALLENGER.apk.sha256
           echo "Validated $APK_PACKAGE $VERSION_NAME ($VERSION_CODE)"
 
@@ -233,7 +253,7 @@ jobs:
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -e
-          gh release view "v$VERSION_NAME" --json assets --jq '.assets[] | select(.name=="CHALLENGER.apk") | .url' >/dev/null
+          gh release view "v$VERSION_NAME" --json assets --jq 'any(.assets[]; .name=="CHALLENGER.apk")' | grep -qx true
           APK_SHA=$(cat release/CHALLENGER.apk.sha256)
           export APK_SHA
           python3 - <<'PY'

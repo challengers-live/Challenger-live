@@ -15,6 +15,7 @@
   var downloadId = null;
   var pollTimer = null;
   var previousOverflow = '';
+  var activePolicy = null;
   var nativeApp = window.ChallengerNativePlugins && window.ChallengerNativePlugins.App;
   var updater = window.ChallengerNativePlugins && window.ChallengerNativePlugins.Updater;
   var isNative = window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function'
@@ -46,6 +47,11 @@
   }
 
   function validPolicy(policy) {
+    if (!isEnforceablePolicy(policy)) return false;
+    return typeof policy.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(policy.sha256);
+  }
+
+  function isEnforceablePolicy(policy) {
     if (!policy || typeof policy !== 'object') return false;
     if (!/^\d+(?:\.\d+){1,2}$/.test(String(policy.latestVersion || ''))) return false;
     if (!/^\d+(?:\.\d+){1,2}$/.test(String(policy.minSupportedVersion || ''))) return false;
@@ -53,6 +59,25 @@
     if (policy.sha256 && !/^[a-f0-9]{64}$/i.test(String(policy.sha256))) return false;
     if (compareVersions(policy.latestVersion, policy.minSupportedVersion) < 0) return false;
     return true;
+  }
+
+  async function fallbackPolicy() {
+    var policy = cachedPolicy();
+    if (!isEnforceablePolicy(policy)) policy = null;
+    try {
+      var response = await fetch('./app-update.json', { cache: 'no-store' });
+      if (response.ok) {
+        var bundled = await response.json();
+        var bundledIsNewer = !policy ||
+          compareVersions(bundled.latestVersion, policy.latestVersion) > 0;
+        var bundledRestoresChecksum = policy && !validPolicy(policy) &&
+          compareVersions(bundled.latestVersion, policy.latestVersion) >= 0;
+        if (validPolicy(bundled) && (bundledIsNewer || bundledRestoresChecksum)) {
+          policy = bundled;
+        }
+      }
+    } catch (_) {}
+    return policy;
   }
 
   function makeOverlay() {
@@ -134,9 +159,9 @@
     button.disabled = true;
     setProgress(0);
     setStatus('Preparing secure download…');
-    var policy = cachedPolicy();
+    var policy = activePolicy || cachedPolicy();
     if (!validPolicy(policy)) {
-      setStatus('The update policy is invalid. Please retry.');
+      setStatus('A verified update policy is unavailable. Reconnect and retry.');
       button.disabled = false;
       return;
     }
@@ -207,13 +232,14 @@
         policy = candidate;
         savePolicy(policy);
       } catch (networkError) {
-        policy = cachedPolicy();
-        if (!policy || !validPolicy(policy)) {
+        policy = await fallbackPolicy();
+        if (!policy) {
           console.warn('[CHALLENGER update] policy unavailable or invalid');
           return;
         }
       }
 
+      activePolicy = policy;
       var mustUpdate = compareVersions(installed, policy.minSupportedVersion) < 0 ||
         (policy.forceUpdate === true && compareVersions(installed, policy.latestVersion) < 0);
       if (mustUpdate) showUpdate(installed, policy);
