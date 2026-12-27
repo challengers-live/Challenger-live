@@ -142,8 +142,24 @@ jobs:
       - name: Build release APK
         working-directory: android
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+          # Maven Central rate-limits shared runners (HTTP 429): try Google's mirror first
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mirror.gradle" <<'GRADLE'
+          allprojects {
+              buildscript.repositories.maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              repositories.maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+          }
+          GRADLE
+
+          for attempt in 1 2 3; do
+            ./gradlew :app:assembleRelease --no-daemon && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "::warning::Build attempt $attempt failed, retrying"
+            sleep $((attempt * 60))
+          done
 
       - name: Align, sign and verify
         env:
