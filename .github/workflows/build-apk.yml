@@ -133,6 +133,12 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug testDebugUnitTest assembleDebugAndroidTest
 
+      - name: Enable KVM access for emulator
+        run: |
+          test -e /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
       - name: Run Android instrumentation tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
