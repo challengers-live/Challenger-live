@@ -42,7 +42,7 @@ jobs:
           VERSION_CODE: ${{ inputs.version_code }}
         run: |
           set -e
-          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version name"; exit 1; }
+          [[ "$VERSION_NAME" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Invalid version name"; exit 1; }
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid version code"; exit 1; }
           echo "Preparing CHALLENGER $VERSION_NAME ($VERSION_CODE)"
 
@@ -60,7 +60,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Setup Java
@@ -79,14 +79,22 @@ jobs:
           gh release download "$latest_tag" --pattern CHALLENGER.apk --dir "$RUNNER_TEMP/latest-release"
           aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           test -x "$aapt"
-          latest_package="$("$aapt" dump badging "$RUNNER_TEMP/latest-release/CHALLENGER.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
-          latest_code="$("$aapt" dump badging "$RUNNER_TEMP/latest-release/CHALLENGER.apk" | sed -n "s/^package:.*versionCode='\([0-9][0-9]*\)'.*/\1/p")"
+          latest_badging="$("$aapt" dump badging "$RUNNER_TEMP/latest-release/CHALLENGER.apk")"
+          latest_package="$(printf '%s\n' "$latest_badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          latest_version="$(printf '%s\n' "$latest_badging" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")"
+          latest_code="$(printf '%s\n' "$latest_badging" | sed -n "s/^package:.*versionCode='\([0-9][0-9]*\)'.*/\1/p")"
           [ "$latest_package" = "$APK_PACKAGE" ] || { echo "::error::Latest release APK has an unexpected package ID"; exit 1; }
+          [[ "$latest_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::Could not read the latest release semantic version"; exit 1; }
           [[ "$latest_code" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Could not read the latest release version code"; exit 1; }
-          python3 - "$VERSION_CODE" "$latest_code" <<'PY'
+          python3 - "$VERSION_NAME" "$latest_version" "$VERSION_CODE" "$latest_code" <<'PY'
           import sys
-          requested, latest = map(int, sys.argv[1:])
-          if requested <= latest or requested > 2147483647:
+          requested_version, latest_version = (
+              tuple(map(int, version.split("."))) for version in sys.argv[1:3]
+          )
+          requested_code, latest_code = map(int, sys.argv[3:])
+          if requested_version <= latest_version:
+              raise SystemExit("Version name must be greater than the latest release")
+          if requested_code <= latest_code or requested_code > 2147483647:
               raise SystemExit("Version code must be greater than the latest release and fit Android's integer limit")
           PY
 
@@ -105,6 +113,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Patch Capacitor CLI tar interop
+        run: node scripts/patch-capacitor-cli.js
 
       - name: Build native plugin bundle
         run: npm run build:native
