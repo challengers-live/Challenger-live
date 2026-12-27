@@ -30,6 +30,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install dependencies
         run: npm install
 
@@ -41,6 +44,7 @@ jobs:
 
       - name: Prepare web files
         run: |
+          set -euo pipefail
           mkdir -p www
           cp index.html www/index.html
           cp native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
@@ -50,16 +54,21 @@ jobs:
           elif [ -f icon.png ]; then
             mkdir -p assets
             cp icon.png assets/icon.png
+            echo "Icon copied"
+          else
+            echo "No custom icon found"
           fi
 
       - name: Add Android platform
         run: |
+          set -euo pipefail
           if [ ! -d android ]; then
             npx cap add android
           fi
 
       - name: Generate Android icon
         run: |
+          set -euo pipefail
           if [ -f assets/icon.png ]; then
             npx capacitor-assets generate --android
           fi
@@ -79,7 +88,7 @@ jobs:
           app = root.find("application")
 
           if app is None:
-              raise Exception("Application not found")
+              raise Exception("Application tag not found")
 
           activity = next(
               (x for x in app.findall("activity")
@@ -116,6 +125,8 @@ jobs:
               })
 
           tree.write(manifest, encoding="utf-8", xml_declaration=True)
+          ET.parse(manifest)
+          print("Deep Link configured successfully")
           PY
 
       - name: Sync Capacitor
@@ -128,7 +139,7 @@ jobs:
           set -euo pipefail
 
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ERROR: KEYSTORE_BASE64 missing"
+            echo "::error::KEYSTORE_BASE64 missing"
             exit 1
           fi
 
@@ -151,8 +162,9 @@ jobs:
 
           if [ -z "$KEYSTORE_PASSWORD" ] || \
              [ -z "$KEY_ALIAS" ] || \
-             [ -z "$KEY_PASSWORD" ]; then
-            echo "ERROR: Signing secrets missing"
+             [ -z "$KEY_PASSWORD" ] || \
+             [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::Required signing secrets are missing"
             exit 1
           fi
 
@@ -168,41 +180,33 @@ jobs:
             | tr -d ':' \
             | tr '[:upper:]' '[:lower:]')
 
-          if [ -z "$ACTUAL_SHA256" ]; then
-            echo "ERROR: Certificate fingerprint not found"
-            exit 1
-          fi
-
-          echo "Certificate SHA-256: $ACTUAL_SHA256"
-
-          if [ -z "$EXPECTED_SHA256" ]; then
-            echo "::error::SIGNING_CERT_SHA256 secret missing"
-            echo "Save the displayed fingerprint as GitHub Secret."
-            exit 1
-          fi
-
           EXPECTED_SHA256=$(printf '%s' "$EXPECTED_SHA256" \
             | tr -d ':' \
             | tr '[:upper:]' '[:lower:]')
 
-          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "::error::Production signing certificate mismatch"
+          if [ -z "$ACTUAL_SHA256" ] || \
+             [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Production certificate fingerprint mismatch"
             exit 1
           fi
 
           echo "Production certificate verification PASSED"
 
       - name: Configure Production Signing
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          gradle = Path("android/app/build.gradle")
-          text = gradle.read_text()
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+
+          if "signingConfigs {" in s:
+              raise SystemExit(
+                  "Signing config already exists. Refusing duplicate injection."
+              )
+
+          if "buildTypes {" not in s:
+              raise SystemExit("Existing buildTypes block not found.")
 
           signing = """
               signingConfigs {
@@ -215,30 +219,31 @@ jobs:
               }
           """
 
-          if "signingConfigs {" not in text:
-              text = text.replace(
+          s = s.replace("buildTypes {", signing + "\n    buildTypes {", 1)
+
+          start = s.find("buildTypes {")
+          release = s.find("release {", start)
+
+          if release == -1:
+              s = s.replace(
                   "buildTypes {",
-                  signing + "\n    buildTypes {",
+                  """buildTypes {
+                      release {
+                          signingConfig signingConfigs.release
+                      }
+                  """,
                   1
               )
-
-          marker = "release {"
-          pos = text.find(marker, text.find("buildTypes {"))
-
-          if pos == -1:
-              raise Exception("Release build type not found")
-
-          end = pos + len(marker)
-
-          if "signingConfig signingConfigs.release" not in text[pos:pos+300]:
-              text = (
-                  text[:end]
-                  + "\n            signingConfig signingConfigs.release"
-                  + text[end:]
+          else:
+              insert = release + len("release {")
+              s = (
+                  s[:insert]
+                  + "\n            signingConfig signingConfigs.release\n"
+                  + s[insert:]
               )
 
-          gradle.write_text(text)
-          print("Production signing configured")
+          p.write_text(s)
+          print("Production signing configuration added.")
           PY
 
       - name: Build Signed Release APK
@@ -248,10 +253,35 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
 
+      - name: Setup Android SDK Build Tools
+        uses: android-actions/setup-android@v3
+
+      - name: Add apksigner to PATH
+        run: |
+          set -euo pipefail
+
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+
+          BUILD_TOOLS=$(find "$SDK/build-tools" \
+            -maxdepth 1 -mindepth 1 -type d \
+            | sort -V | tail -1)
+
+          if [ -z "$BUILD_TOOLS" ] || \
+             [ ! -x "$BUILD_TOOLS/apksigner" ]; then
+            echo "::error::Android apksigner not found"
+            exit 1
+          fi
+
+          echo "$BUILD_TOOLS" >> "$GITHUB_PATH"
+          "$BUILD_TOOLS/apksigner" version
+
       - name: Verify APK Signature
+        env:
+          EXPECTED_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
 
@@ -267,11 +297,11 @@ jobs:
             | awk '{print $NF}' \
             | tr '[:upper:]' '[:lower:]')
 
-          EXPECTED=$(printf '%s' "${{ secrets.SIGNING_CERT_SHA256 }}" \
+          EXPECTED=$(printf '%s' "$EXPECTED_SHA256" \
             | tr -d ':' \
             | tr '[:upper:]' '[:lower:]')
 
-          if [ "$APK_SHA" != "$EXPECTED" ]; then
+          if [ -z "$APK_SHA" ] || [ "$APK_SHA" != "$EXPECTED" ]; then
             echo "::error::Signed APK certificate mismatch"
             exit 1
           fi
@@ -280,6 +310,7 @@ jobs:
 
       - name: Rename Official APK
         run: |
+          set -euo pipefail
           mkdir -p release
           cp android/app/build/outputs/apk/release/app-release.apk \
              release/Challenger.official.apk
@@ -291,3 +322,8 @@ jobs:
           path: release/Challenger.official.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Cleanup Keystore
+        if: always()
+        run: |
+          rm -f android/app/challenger-release.jks
