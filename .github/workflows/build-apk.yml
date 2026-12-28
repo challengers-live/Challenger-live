@@ -93,6 +93,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          # Voice plugin: npm rejects majors that don't match this project's Capacitor version
+          for v in 5 4 6; do
+            npm install --no-audit --no-fund "@capacitor-community/text-to-speech@^$v" && break
+          done
+          test -d node_modules/@capacitor-community/text-to-speech
 
       - name: Prepare web assets
         run: |
@@ -128,6 +133,10 @@ jobs:
                       </intent-filter>
                   </activity>"""
               p.write_text(s.replace("</activity>", link))
+          s = p.read_text()
+          if "TTS_SERVICE" not in s:
+              tts = '<queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>'
+              p.write_text(s.replace("</manifest>", tts + "\n</manifest>"))
           PY
 
           cat >> android/app/build.gradle <<'GRADLE'
