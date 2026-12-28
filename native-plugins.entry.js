@@ -5,5 +5,6 @@ import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { Share } from '@capacitor/share';
 import { Filesystem } from '@capacitor/filesystem';
+import { TextToSpeech } from '@capacitor-community/text-to-speech';
 window.Capacitor = Capacitor;
-window.ChallengerNativePlugins = { App, Browser, Share, Filesystem };
+window.ChallengerNativePlugins = { App, Browser, Share, Filesystem, TextToSpeech };
