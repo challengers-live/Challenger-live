@@ -16,11 +16,15 @@
 
   var POLICY_URL = 'https://challengers-live.github.io/Challenger-live/app-update.json';
   var DOWNLOAD_URL = 'https://challengers-live.github.io/Challenger-live/download.html';
+  var APK_BASE = 'https://github.com/challengers-live/Challenger-live/releases/download/v';
   var CACHE_KEY = 'challenger_update_policy_v1';
   var LOG = '[CHALLENGER update]';
 
   var overlay = null;
   var checking = false;
+  var latestVersion = '';
+  var downloading = false;
+  var downloaded = null; // { version, path }
   var plugins = window.ChallengerNativePlugins || {};
   var nativeApp = plugins.App;
   var isNative = !!(window.Capacitor &&
@@ -97,13 +101,15 @@
     document.head.appendChild(style);
     overlay = document.createElement('div');
     overlay.id = 'ch-mandatory-update';
-    overlay.innerHTML = '<div class="ch-update-card"><div class="ch-update-icon">↻</div><h1>Update Required</h1><p>A new CHALLENGER version is required to continue. Please update the app to access your study dashboard.</p><div class="ch-update-version" id="ch-update-version">Checking version…</div><button type="button" id="ch-update-now">Update Now</button><div class="ch-update-status" id="ch-update-status">Your app will unlock after the update is installed.</div></div>';
+    overlay.innerHTML = '<div class="ch-update-card"><div class="ch-update-icon">↻</div><h1>Update Required</h1><p>A new CHALLENGER version is required to continue. Please update the app to access your study dashboard.</p><div class="ch-update-version" id="ch-update-version">Checking version…</div><button type="button" id="ch-update-now">Update Now</button><div class="ch-update-status" id="ch-update-status">Your app will unlock after the update is installed.</div><button type="button" id="ch-update-web" style="display:none">Website se download karo</button></div>';
     (document.body || document.documentElement).appendChild(overlay);
-    overlay.querySelector('#ch-update-now').addEventListener('click', openDownload);
+    overlay.querySelector('#ch-update-now').addEventListener('click', startUpdate);
+    overlay.querySelector('#ch-update-web').addEventListener('click', openDownload);
     return overlay;
   }
 
   function showUpdate(installed, latest, notes) {
+    latestVersion = String(latest).replace(/^v/i, '');
     var el = makeOverlay();
     el.querySelector('#ch-update-version').textContent =
       'Installed: ' + installed + '  •  Latest: ' + latest + (notes ? '  •  ' + notes : '');
@@ -125,6 +131,51 @@
       else window.location.href = DOWNLOAD_URL;
     } catch (_) {
       window.location.href = DOWNLOAD_URL;
+    }
+  }
+
+  async function startUpdate() {
+    if (downloading) return;
+    var Files = plugins.Filesystem;
+    var Opener = plugins.FileOpener;
+    if (!Files || !Files.downloadFile || !Opener) return openDownload();
+
+    var button = overlay.querySelector('#ch-update-now');
+    var status = overlay.querySelector('#ch-update-status');
+    var version = latestVersion;
+    var listener = null;
+    downloading = true;
+    button.disabled = true;
+    try {
+      if (!downloaded || downloaded.version !== version) {
+        var url = APK_BASE + encodeURIComponent(version) + '/CHALLENGER.apk';
+        var file = 'CHALLENGER-' + version + '.apk';
+        status.textContent = 'Downloading…';
+        listener = await Files.addListener('progress', function (p) {
+          if (p.url !== url) return;
+          status.textContent = p.contentLength > 0
+            ? 'Downloading… ' + Math.min(100, Math.round(p.bytes * 100 / p.contentLength)) + '%'
+            : 'Downloading… ' + (p.bytes / 1048576).toFixed(1) + ' MB';
+        });
+        await Files.downloadFile({ url: url, path: file, directory: 'CACHE', progress: true });
+        var saved = await Files.getUri({ path: file, directory: 'CACHE' });
+        downloaded = { version: version, path: saved.uri };
+      }
+      status.textContent = 'Installer khul raha hai. "Install" dabao.';
+      await Opener.open({
+        filePath: downloaded.path,
+        contentType: 'application/vnd.android.package-archive',
+        openWithDefault: true
+      });
+    } catch (error) {
+      console.warn(LOG, 'in-app update failed', error);
+      downloaded = null;
+      status.textContent = 'Update nahi ho paya. Internet check karke dobara try karo.';
+      overlay.querySelector('#ch-update-web').style.display = 'block';
+    } finally {
+      if (listener) listener.remove();
+      downloading = false;
+      button.disabled = false;
     }
   }
 
