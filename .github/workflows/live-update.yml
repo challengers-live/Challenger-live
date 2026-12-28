@@ -1,0 +1,71 @@
+name: Release Live Update (no APK)
+
+# Sends new HTML/CSS/JS to installed apps. Native changes still need the APK release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: live-update
+  cancel-in-progress: false
+
+jobs:
+  live:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check that no APK is needed
+        run: |
+          set -euo pipefail
+          BASE=$(jq -r .latestVersion app-update.json)
+          VERSION="3.0.$(git rev-list --count HEAD)"
+          if ! git diff --quiet "v$BASE" HEAD -- package.json native-plugins.entry.js capacitor.config.json icon.png .github/workflows/build-apk.yml; then
+            echo "::error::Native files changed since APK $BASE. Run the APK release instead."; exit 1
+          fi
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          package-manager-cache: false
+
+      - name: Build web bundle
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund
+          for v in 5 4 6; do
+            npm install --no-audit --no-fund "@capacitor-community/text-to-speech@^$v" && break
+          done
+          npm run build:native
+          mkdir www
+          cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
+          if [ -f config.js ]; then cp config.js www/; fi
+          grep -q notifyAppReady www/app-update.js
+          (cd www && zip -qr ../web.zip .)
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          # --latest=false keeps the website's APK download link working
+          gh release create "web-$VERSION" web.zip --target "$GITHUB_SHA" \
+            --title "Live update $VERSION" --notes "Web update, no APK." --latest=false
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/web-$VERSION/web.zip"
+          jq --arg v "$VERSION" --arg u "$URL" --arg m "$BASE" \
+            '.web = {version: $v, url: $u, minNative: $m}' app-update.json > "$RUNNER_TEMP/p.json"
+          cp "$RUNNER_TEMP/p.json" app-update.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Live update $VERSION" app-update.json
+          git pull --rebase origin main
+          git push origin HEAD:main
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" || echo "::warning::Start a Pages build manually."
