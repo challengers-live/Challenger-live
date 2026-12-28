@@ -148,6 +148,10 @@ jobs:
           if "TTS_SERVICE" not in s:
               tts = '<queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>'
               p.write_text(s.replace("</manifest>", tts + "\n</manifest>"))
+          s = p.read_text()
+          if "REQUEST_INSTALL_PACKAGES" not in s:
+              perm = '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+              p.write_text(s.replace("</manifest>", perm + "\n</manifest>"))
           PY
 
           cat >> android/app/build.gradle <<'GRADLE'
