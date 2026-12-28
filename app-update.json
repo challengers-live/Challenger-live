@@ -1,7 +1,7 @@
 {
-  "latestVersion": "3.0.199",
+  "latestVersion": "3.0.194",
   "minSupportedVersion": "2.1.0",
   "forceUpdate": true,
   "apkUrl": "https://challengers-live.github.io/Challenger-live/download.html",
-  "releaseNotes": "Mandatory app update with improved version checks."
+  "releaseNotes": "Update downloads inside the app, with a progress bar\nInstaller opens without visiting the website\nNew update screen with logo and snowfall\nSee what’s new before you update"
 }
