@@ -30,13 +30,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set version automatically
         id: version
         run: |
-          NOW=$(date -u +%s)
-          CODE=$((NOW / 60))
-          NAME="2.$(date -u -d "@$NOW" +%y%m%d.%H%M)"
+          # One step per commit. Starts at 3.0 so it stays above earlier date-based versions.
+          N=$(git rev-list --count HEAD)
+          CODE=$((30000000 + N))
+          NAME="3.0.$N"
           echo "VERSION_CODE=$CODE" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$NAME" >> "$GITHUB_ENV"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
@@ -233,6 +236,9 @@ jobs:
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/apk/Challenger.official.apk" "$RUNNER_TEMP/apk/CHALLENGER.apk"
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::notice::v$VERSION is already released"; exit 0
+          fi
           gh release create "v$VERSION" \
             "$RUNNER_TEMP/apk/CHALLENGER.apk" "$RUNNER_TEMP/apk/Challenger.official.apk" \
             --target "$GITHUB_SHA" --title "CHALLENGER $VERSION" \
@@ -245,6 +251,7 @@ jobs:
           cp "$RUNNER_TEMP/policy.json" app-update.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --quiet app-update.json && exit 0
           git commit -m "Release $VERSION" app-update.json
           git pull --rebase origin main
           git push origin HEAD:main
