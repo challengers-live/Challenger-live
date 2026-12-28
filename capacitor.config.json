@@ -2,5 +2,8 @@
   "appId": "com.challenger.app",
   "appName": "CHALLENGER",
   "webDir": "www",
-  "server": { "androidScheme": "https" }
+  "server": { "androidScheme": "https" },
+  "plugins": {
+    "CapacitorUpdater": { "autoUpdate": false, "appReadyTimeout": 20000, "statsUrl": "" }
+  }
 }
