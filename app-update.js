@@ -1,6 +1,13 @@
-/* CHALLENGER mandatory Android update gate.
- * The website remains usable in a normal browser. Only the native Capacitor app
- * checks the hosted policy and blocks when its installed version is unsupported.
+/* CHALLENGER mandatory Android update gate (v2).
+ * Runs only inside the native Capacitor app. The website is not affected.
+ *
+ * Changes from v1:
+ * - apkUrl is no longer required. The gate never used it, and a missing field
+ *   made the whole check fail silently.
+ * - Policy fetch failures are logged to the console instead of being swallowed.
+ * - An invalid policy is treated like a failed fetch (cached policy is used if present).
+ * - Installed version comes from the native app (versionName). The web
+ *   <meta name="app-version"> tag is ignored.
  */
 (function () {
   'use strict';
@@ -10,33 +17,79 @@
   var POLICY_URL = 'https://challengers-live.github.io/Challenger-live/app-update.json';
   var DOWNLOAD_URL = 'https://challengers-live.github.io/Challenger-live/download.html';
   var CACHE_KEY = 'challenger_update_policy_v1';
+  var LOG = '[CHALLENGER update]';
+
   var overlay = null;
   var checking = false;
-  var nativeApp = window.ChallengerNativePlugins && window.ChallengerNativePlugins.App;
-  var nativeBridge = window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform();
+  var plugins = window.ChallengerNativePlugins || {};
+  var nativeApp = plugins.App;
+  var isNative = !!(window.Capacitor &&
+    typeof window.Capacitor.isNativePlatform === 'function' &&
+    window.Capacitor.isNativePlatform());
 
-  if (!nativeBridge || !nativeApp) return;
+  if (!isNative) return;
+  if (!nativeApp) {
+    console.warn(LOG, 'App plugin missing; update gate is idle');
+    return;
+  }
 
   function parseVersion(value) {
-    return String(value || '0').split(/[.+-]/).slice(0, 3).map(function (part) {
-      var n = parseInt(part, 10);
-      return Number.isFinite(n) ? n : 0;
-    });
-  }
-  function compareVersions(a, b) {
-    var x = parseVersion(a), y = parseVersion(b);
+    var parts = String(value || '0').replace(/^v/i, '').split(/[.+-]/).slice(0, 3);
+    var out = [0, 0, 0];
     for (var i = 0; i < 3; i++) {
-      if ((x[i] || 0) > (y[i] || 0)) return 1;
-      if ((x[i] || 0) < (y[i] || 0)) return -1;
+      var n = parseInt(parts[i], 10);
+      out[i] = Number.isFinite(n) ? n : 0;
+    }
+    return out;
+  }
+
+  function compareVersions(a, b) {
+    var x = parseVersion(a);
+    var y = parseVersion(b);
+    for (var i = 0; i < 3; i++) {
+      if (x[i] > y[i]) return 1;
+      if (x[i] < y[i]) return -1;
     }
     return 0;
   }
-  function cachedPolicy() {
-    try { return JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch (_) { return null; }
+
+  function isValidPolicy(p) {
+    return !!p && typeof p === 'object' && !!p.latestVersion && !!p.minSupportedVersion;
   }
+
+  function cachedPolicy() {
+    try {
+      var p = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      return isValidPolicy(p) ? p : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function savePolicy(policy) {
     try { localStorage.setItem(CACHE_KEY, JSON.stringify(policy)); } catch (_) {}
   }
+
+  async function loadPolicy() {
+    try {
+      var response = await fetch(POLICY_URL + '?t=' + Date.now(), { cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      var policy = await response.json();
+      if (!isValidPolicy(policy)) throw new Error('Invalid update policy: ' + JSON.stringify(policy));
+      savePolicy(policy);
+      return policy;
+    } catch (error) {
+      console.warn(LOG, 'policy fetch failed; using cached policy if any', error);
+      return cachedPolicy();
+    }
+  }
+
+  function mustUpdate(installed, policy) {
+    if (compareVersions(installed, policy.minSupportedVersion) < 0) return true;
+    var forced = policy.forceUpdate === true || policy.forceUpdate === 'true';
+    return forced && compareVersions(installed, policy.latestVersion) < 0;
+  }
+
   function makeOverlay() {
     if (overlay) return overlay;
     var style = document.createElement('style');
@@ -49,63 +102,67 @@
     overlay.querySelector('#ch-update-now').addEventListener('click', openDownload);
     return overlay;
   }
+
   function showUpdate(installed, latest, notes) {
     var el = makeOverlay();
-    el.querySelector('#ch-update-version').textContent = 'Installed: ' + installed + '  •  Latest: ' + latest + (notes ? '  •  ' + notes : '');
+    el.querySelector('#ch-update-version').textContent =
+      'Installed: ' + installed + '  •  Latest: ' + latest + (notes ? '  •  ' + notes : '');
     el.classList.add('on');
     document.documentElement.style.overflow = 'hidden';
   }
+
   function hideUpdate() {
     if (overlay) overlay.classList.remove('on');
     document.documentElement.style.overflow = '';
   }
+
   async function openDownload() {
     var status = overlay && overlay.querySelector('#ch-update-status');
     if (status) status.textContent = 'Opening CHALLENGER download page…';
     try {
-      var Browser = window.ChallengerNativePlugins && window.ChallengerNativePlugins.Browser;
+      var Browser = plugins.Browser;
       if (Browser && Browser.open) await Browser.open({ url: DOWNLOAD_URL });
       else window.location.href = DOWNLOAD_URL;
     } catch (_) {
       window.location.href = DOWNLOAD_URL;
     }
   }
+
   async function checkUpdate() {
     if (checking) return;
     checking = true;
     try {
       var info = await nativeApp.getInfo();
-      var installed = info && info.version ? info.version : '0.0.0';
-      var policy;
-      try {
-        var response = await fetch(POLICY_URL + '?t=' + Date.now(), { cache: 'no-store' });
-        if (!response.ok) throw new Error('Update service unavailable');
-        policy = await response.json();
-        if (!policy || !policy.latestVersion || !policy.minSupportedVersion || !policy.apkUrl) throw new Error('Invalid update policy');
-        savePolicy(policy);
-      } catch (networkError) {
-        // Fail open for a first-time offline launch, but keep enforcing a previously
-        // cached mandatory policy so users cannot bypass an update by going offline.
-        policy = cachedPolicy();
-        if (!policy) return;
+      var installed = (info && info.version) || '0.0.0';
+      var policy = await loadPolicy();
+      if (!policy) {
+        console.warn(LOG, 'no policy available (offline on first launch); gate idle this time');
+        return;
       }
-      var mustUpdate = compareVersions(installed, policy.minSupportedVersion) < 0 ||
-        (policy.forceUpdate === true && compareVersions(installed, policy.latestVersion) < 0);
-      if (mustUpdate) showUpdate(installed, policy.latestVersion, policy.releaseNotes || '');
-      else hideUpdate();
+      if (mustUpdate(installed, policy)) {
+        showUpdate(installed, policy.latestVersion, policy.releaseNotes || '');
+      } else {
+        hideUpdate();
+      }
     } catch (error) {
-      console.warn('[CHALLENGER update check]', error);
+      console.warn(LOG, 'check failed', error);
     } finally {
       checking = false;
     }
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', checkUpdate, { once: true });
-  else checkUpdate();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', checkUpdate, { once: true });
+  } else {
+    checkUpdate();
+  }
+
   try {
-    nativeApp.addListener('appStateChange', function (state) {
+    var listener = nativeApp.addListener('appStateChange', function (state) {
       if (state && state.isActive) checkUpdate();
     });
+    if (listener && typeof listener.catch === 'function') listener.catch(function () {});
   } catch (_) {}
+
   window.addEventListener('online', checkUpdate);
 })();
