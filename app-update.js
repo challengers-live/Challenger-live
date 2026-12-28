@@ -38,6 +38,44 @@
     return;
   }
 
+  // Live update: new HTML/CSS/JS is downloaded in the background and used on the next app start.
+  var Updater = plugins.CapacitorUpdater;
+  var liveBusy = false;
+
+  // Without this call the plugin rolls a new bundle back to the previous one.
+  function confirmBundle() {
+    if (Updater) Updater.notifyAppReady().catch(function (e) { console.warn(LOG, e); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', confirmBundle, { once: true });
+  else confirmBundle();
+
+  async function liveUpdate(nativeVersion, web) {
+    if (!Updater || liveBusy || !web || !web.version || !web.url) return;
+    if (web.minNative && compareVersions(nativeVersion, web.minNative) < 0) return;
+    liveBusy = true;
+    try {
+      var bundle = (await Updater.current()).bundle;
+      var running = bundle.id === 'builtin' ? nativeVersion : bundle.version;
+      if (compareVersions(web.version, running) <= 0) return;
+      var saved = (await Updater.list()).bundles.filter(function (b) {
+        return b.version === web.version && b.status !== 'error';
+      })[0];
+      if (!saved) {
+        // Give up after two downloads of the same version, so a broken one cannot loop.
+        var key = 'ch_web_tries_' + web.version;
+        var tries = Number(localStorage.getItem(key) || 0);
+        if (tries >= 2) return;
+        saved = await Updater.download({ url: web.url, version: web.version });
+        localStorage.setItem(key, String(tries + 1));
+      }
+      await Updater.next({ id: saved.id });
+    } catch (error) {
+      console.warn(LOG, 'live update failed', error);
+    } finally {
+      liveBusy = false;
+    }
+  }
+
   function parseVersion(value) {
     var parts = String(value || '0').replace(/^v/i, '').split(/[.+-]/).slice(0, 3);
     var out = [0, 0, 0];
@@ -209,6 +247,7 @@
         showUpdate(installed, policy.latestVersion, policy.releaseNotes || '');
       } else {
         hideUpdate();
+        liveUpdate(installed, policy.web);
       }
     } catch (error) {
       console.warn(LOG, 'check failed', error);
