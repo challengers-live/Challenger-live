@@ -110,6 +110,12 @@ jobs:
           npm run build:native
           mkdir -p www
           cp index.html native-plugins.js app-update.js nexus-bridge.js nexus-sso-client.js www/
+          # index.html loads ./config.js; copy it too when the repo has it
+          if [ -f config.js ]; then
+            cp config.js www/
+          else
+            echo "::notice::config.js not found in repo; index.html references it, check whether the app needs it"
+          fi
 
       - name: Generate Android project
         run: |
@@ -205,6 +211,24 @@ jobs:
           grep -qF "versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<< "$BADGING" \
             || { echo "::error::APK version is not $VERSION_NAME ($VERSION_CODE)"; exit 1; }
           unzip -Z1 "${APKS[0]}" | grep -x 'assets/public/app-update.js' > /dev/null
+
+          # Guards: never ship an APK whose update gate or welcome screen is missing.
+          # Files are extracted to disk first so grep -q cannot cut off unzip early (pipefail).
+          unzip -p "${APKS[0]}" assets/public/app-update.js > "$RUNNER_TEMP/apk-app-update.js"
+          grep -q '__CHALLENGER_UPDATE_GATE__' "$RUNNER_TEMP/apk-app-update.js" \
+            || { echo "::error::APK is missing the mandatory update gate"; exit 1; }
+
+          unzip -p "${APKS[0]}" assets/public/index.html > "$RUNNER_TEMP/apk-index.html"
+          CSP=$(grep -o "connect-src[^;\"]*" "$RUNNER_TEMP/apk-index.html" || true)
+          case "$CSP" in
+            *challengers-live.github.io*) echo "APK CSP allows the update policy host" ;;
+            *) echo "::error::APK CSP connect-src does not allow challengers-live.github.io; the update check would be blocked"; exit 1 ;;
+          esac
+
+          grep -q 'ch-welcome-anim' "$RUNNER_TEMP/apk-index.html" \
+            || { echo "::error::APK is missing the new welcome screen (ch-welcome-anim)"; exit 1; }
+
+          rm -f "$RUNNER_TEMP/apk-app-update.js" "$RUNNER_TEMP/apk-index.html"
 
           printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS"
           "$BT/zipalign" -P 16 -f 4 "${APKS[0]}" "$ALIGNED"
