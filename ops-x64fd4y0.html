@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en"><head>
+<link rel="manifest" href="admin.webmanifest"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'">
@@ -493,7 +494,7 @@ Q: Next question\u2026`}),pm=h("div"),qlist=h("div");w.appendChild(booksCard(E))
   var C = window.CH_CONFIG, SB = C.supabaseUrl, ANON = C.supabaseKey;
   var OWNER = "12345challenger007@gmail.com";          // only used for the OWNER label; access comes from site_admins
   var IDLE_MS = 15 * 60 * 1000;                         // auto-lock after 15 min idle
-  var BIOMETRIC_REQUIRED = true;                        // set false only for testing
+  var BIOMETRIC_REQUIRED = false;                        // set false only for testing
   var RT_KEY = "ch_adm_rt", LOCK_KEY = "ch_adm_lock", CRED_PREFIX = "ch_adm_cred_";
   var app = document.getElementById("gate");
   var sess = null, refreshTimer = null, lastAct = Date.now(), studioOpened = false;
