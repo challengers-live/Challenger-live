@@ -152,6 +152,11 @@ jobs:
           if "REQUEST_INSTALL_PACKAGES" not in s:
               perm = '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
               p.write_text(s.replace("</manifest>", perm + "\n</manifest>"))
+          for name in ("RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"):
+              s = p.read_text()
+              if "android.permission." + name not in s:
+                  perm = f'<uses-permission android:name="android.permission.{name}" />'
+                  p.write_text(s.replace("</manifest>", perm + "\n</manifest>"))
           PY
 
           cat >> android/app/build.gradle <<'GRADLE'
